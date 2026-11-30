@@ -17,7 +17,8 @@ No PC or Claude session needs to be running.
   Start `python bridge.py --config config.render.toml`
 - Disk: mount `/var/data`, 1 GB (trades.csv + bridge_state.json)
 - Health Check Path `/`; Pre-Deploy Command empty
-- Auto-Deploy OFF: after a code update, use Manual Deploy outside 08:30-11:00 CT
+- Auto-Deploy ON ("On Commit", since 2026-11-30): every merge to `main` deploys and restarts the bridge (~1-2 min
+  offline; the disk rules out zero-downtime deploys). Merge to `main` only outside 08:30-11:00 CT on weekdays.
 - Environment variables:
   - PYTHON_VERSION=3.12.7, DATA_DIR=/var/data, WEBULL_SANDBOX=true
   - WEBULL_PAPER_ACCOUNT_ID = the paper **Futures** account ID (since Nov 2026 it starts `5GJ6L6QG` and ends `VLIR48`;
