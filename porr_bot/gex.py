@@ -69,8 +69,10 @@ def profile(options: list[dict], spot: float, today: date) -> dict:
         if not g:
             continue
         k = float(o["strike"]); x = _gex(o, spot, float(g))
-        s = by_strike.setdefault(k, {"call": 0.0, "put": 0.0})
-        s["call" if o["type"] == "CALL" else "put"] += x
+        s = by_strike.setdefault(k, {"call": 0.0, "put": 0.0, "call_oi": 0.0, "put_oi": 0.0})
+        side = "call" if o["type"] == "CALL" else "put"
+        s[side] += x
+        s[side + "_oi"] += float(o["open_interest"])
     return by_strike
 
 
@@ -116,6 +118,7 @@ def levels(options: list[dict], spot: float, nq: float | None = None, today: dat
         "call_wall_nq": conv(call_wall), "put_wall_nq": conv(put_wall), "gamma_flip_nq": conv(flip),
         "contracts": sum(1 for o in options if o.get("open_interest")),
         "top_strikes": sorted(((k, round(v / 1e9, 3)) for k, v in net.items()), key=lambda kv: -abs(kv[1]))[:5],
+        "strikes": {k: dict(v, net=net[k]) for k, v in sorted(prof.items())},
     }
 
 
@@ -224,13 +227,32 @@ def paste_line(res: dict, use_nq: bool = True) -> str:
     return ", ".join(parts)
 
 
+def heat_line(res: dict, mode: str = "gex", use_nq: bool = True, band: float = 0.05, max_strikes: int = 60) -> str:
+    """Strike-by-strike values for the GEX Levels indicator's heatmap (paste after the levels line).
+    mode "gex": net GEX per strike in $ millions per 1% move (gex=price:value|...)
+    mode "oi":  call and put open interest per strike (oi=price:calls/puts|...)
+    Strikes within +/- band of spot; if more than max_strikes, the largest ones are kept."""
+    conv = use_nq and res.get("ratio")
+    px = (lambda x: round(x * res["ratio"] * 4) / 4) if conv else (lambda x: x)
+    fmt = lambda x: f"{px(x):.2f}".rstrip("0").rstrip(".")
+    rows = [(k, v) for k, v in res.get("strikes", {}).items() if abs(k / res["spot"] - 1) <= band]
+    if mode == "oi":
+        rows = sorted(rows, key=lambda kv: -(kv[1]["call_oi"] + kv[1]["put_oi"]))[:max_strikes]
+        body = "|".join(f"{fmt(k)}:{v['call_oi']:.0f}/{v['put_oi']:.0f}" for k, v in sorted(rows))
+        return "oi=" + body
+    rows = sorted(rows, key=lambda kv: -abs(kv[1]["net"]))[:max_strikes]
+    body = "|".join(f"{fmt(k)}:{v['net'] / 1e6:+.0f}" for k, v in sorted(rows))
+    return "gex=" + body
+
+
 def summary(res: dict, underlying: str = "QQQ") -> str:
     nq = lambda k: f" (NQ {res[k + '_nq']:,.2f})" if res.get(k + "_nq") else ""
     flip = f"{res['gamma_flip']:,.2f}{nq('gamma_flip')}" if res.get("gamma_flip") else "none within +/-10%"
     return (f"GEX {res['date']} {underlying} {res['spot']:,.2f}: {res['regime']} gamma ({res['total_gex_bn']:+.2f} bn $/1%)\n"
             f"  call wall {res['call_wall']:,.2f}{nq('call_wall')} | put wall {res['put_wall']:,.2f}{nq('put_wall')} | "
             f"gamma flip {flip}\n"
-            f"  paste into the GEX Levels indicator: {paste_line(res)}")
+            f"  paste into the GEX Levels indicator: {paste_line(res)}\n"
+            f"  heatmap (add after it, same box): {heat_line(res)}")
 
 
 def main(argv=None):
