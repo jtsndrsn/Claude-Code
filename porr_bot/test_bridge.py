@@ -164,5 +164,43 @@ class BridgeTest(unittest.TestCase):
         finally:
             os.environ.pop("STATUS_KEY", None); srv.shutdown()
 
+    def test_gex_multi_ticker_saves_profiles_and_serves_history(self):
+        import threading, urllib.request, urllib.error, json as _j
+        from http.server import ThreadingHTTPServer
+        b, _ = mk()
+        d = tempfile.mkdtemp(); b.gex_log = os.path.join(d, "gex_log.csv"); b.gex_dir = os.path.join(d, "gex")
+        base = {"date": T0.date().isoformat(), "regime": "positive", "total_gex_bn": 1.0, "gamma_flip": 597.5,
+                "contracts": 4, "top_strikes": [], "strikes": {590.0: {"call": 0.0, "put": -2e8, "net": -2e8, "call_oi": 0, "put_oi": 1000},
+                                                               610.0: {"call": 3e8, "put": 0.0, "net": 3e8, "call_oi": 1500, "put_oi": 0}}}
+        qqq = dict(base, underlying="QQQ", spot=600.0, nq=24600.0, ratio=41.0, call_wall=610.0, put_wall=590.0,
+                   call_wall_nq=25010.0, put_wall_nq=24190.0, gamma_flip_nq=24497.5)
+        nvda = dict(base, underlying="NVDA", spot=150.0, nq=None, ratio=None, call_wall=610.0, put_wall=590.0,
+                    call_wall_nq=None, put_wall_nq=None, gamma_flip_nq=None)
+        b.gex_job = lambda: [qqq, nvda, {"underlying": "TSLA", "error": "no data"}]
+        b._run_gex()
+        self.assertTrue(os.path.exists(os.path.join(b.gex_dir, f"{T0.date()}_QQQ.json")))
+        prof = _j.load(open(os.path.join(b.gex_dir, f"{T0.date()}_NVDA.json")))
+        self.assertEqual([s["strike"] for s in prof["strikes"]], [590.0, 610.0])
+        self.assertEqual(prof["strikes"][1]["call_oi"], 1500)
+        self.assertEqual(len(open(b.gex_log).read().strip().splitlines()), 3)     # header + QQQ + NVDA
+        self.assertIn("GEX TSLA: failed", b.gex_last["text"])
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(b))
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        url = f"http://127.0.0.1:{srv.server_address[1]}"
+        try:
+            os.environ.pop("STATUS_KEY", None)
+            page = urllib.request.urlopen(url + "/gex").read().decode()
+            self.assertIn("gex_log.csv", page); self.assertIn("_NVDA.json", page)
+            body = urllib.request.urlopen(url + f"/gex/{T0.date()}_QQQ.json").read()
+            self.assertEqual(_j.loads(body)["strikes"][0]["strike_nq"], 590.0 * 41.0)
+            with self.assertRaises(urllib.error.HTTPError):
+                urllib.request.urlopen(url + "/gex/..%2Fsecret")
+            os.environ["STATUS_KEY"] = "k1"
+            with self.assertRaises(urllib.error.HTTPError):
+                urllib.request.urlopen(url + "/gex")
+            self.assertIn("gex_log.csv", urllib.request.urlopen(url + "/gex?key=k1").read().decode())
+        finally:
+            os.environ.pop("STATUS_KEY", None); srv.shutdown()
+
 if __name__ == "__main__":
     unittest.main()

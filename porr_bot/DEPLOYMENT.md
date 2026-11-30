@@ -29,7 +29,11 @@ No PC or Claude session needs to be running.
     `/var/data/gex_log.csv`. Needs a Webull key with US options market data: check first with wb_check.py
     ("QQQ option contracts / snapshot" lines). Optional: WEBULL_DATA_APP_KEY / WEBULL_DATA_APP_SECRET (if the
     market-data key differs from the trading key), WEBULL_DATA_HOST (default: same host as trading),
-    GEX_UNDERLYING (default QQQ). A failure only logs "GEX levels failed" and never affects trading.
+    GEX_TICKERS (comma list, default QQQ; QQQ levels are also converted to NQ prices, e.g. QQQ,NVDA,TSLA,AAPL).
+    A failure only logs "GEX levels failed" (per ticker) and never affects trading.
+    History: one row per ticker per day in `/var/data/gex_log.csv`, and the full per-strike profile (call/put
+    GEX and open interest for every strike) in `/var/data/gex/<date>_<TICKER>.json`. Download page:
+    `/gex?key=<STATUS_KEY>` (same key as the status page).
   - PORR_SYMBOL=MNQZ6 (roll each quarter: H/M/U/Z), PORR_MAX_CONTRACTS=1
   - secrets: WEBULL_PAPER_APP_KEY, WEBULL_PAPER_APP_SECRET, BRIDGE_PASSPHRASE
   - email: EMAIL_TO, EMAIL_FROM (the user's Gmail), SMTP_PASSWORD (Gmail App Password, 16 letters, no spaces)

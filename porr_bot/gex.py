@@ -211,6 +211,23 @@ def append_log(path: str, res: dict, underlying: str) -> None:
         w.writerow(dict(res, underlying=underlying, time_ct=datetime.now(CT).strftime("%H:%M")))
 
 
+def save_profile(directory: str, res: dict, underlying: str) -> str:
+    """Save the day's full per-strike profile (levels + every strike's call/put GEX and OI) as JSON.
+    One file per day and ticker: <directory>/<date>_<TICKER>.json (a re-run the same day overwrites it)."""
+    os.makedirs(directory, exist_ok=True)
+    path = os.path.join(directory, f"{res['date']}_{underlying.upper()}.json")
+    doc = {k: v for k, v in res.items() if k not in ("strikes", "text")}
+    doc.update(underlying=underlying.upper(), saved_ct=datetime.now(CT).strftime("%Y-%m-%d %H:%M"),
+               units={"gex": "$ per 1% move, dealers long calls / short puts", "oi": "contracts"},
+               strikes=[{"strike": k, "call_gex": round(v["call"]), "put_gex": round(v["put"]), "net_gex": round(v["net"]),
+                         "call_oi": round(v.get("call_oi", 0)), "put_oi": round(v.get("put_oi", 0)),
+                         **({"strike_nq": round(k * res["ratio"] * 4) / 4} if res.get("ratio") else {})}
+                        for k, v in sorted(res.get("strikes", {}).items())])
+    with open(path, "w") as fh:
+        json.dump(doc, fh, indent=1)
+    return path
+
+
 def paste_line(res: dict, use_nq: bool = True) -> str:
     """One line for the 'GEX Levels' TradingView indicator's paste box (NQ prices when available)."""
     conv = use_nq and res.get("ratio")
