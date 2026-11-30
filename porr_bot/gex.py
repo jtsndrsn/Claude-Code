@@ -123,7 +123,14 @@ def levels(options: list[dict], spot: float, nq: float | None = None, today: dat
 
 
 # ---------------------------------------------------------------------------- Webull fetch
-def _with_retry(call, tries: int = 7, first_wait: float = 3.0):
+def _quiet_sdk() -> None:
+    """The Webull SDK logs every rate-limit retry as a full ERROR dump (with masked headers); keep it quiet."""
+    import logging
+    for name in ("webull", "webull.core", "webull.core.client", "webull.core.http"):
+        logging.getLogger(name).setLevel(logging.CRITICAL)
+
+
+def _with_retry(call, tries: int = 8, first_wait: float = 5.0):
     """Webull answers HTTP 429 TOO_MANY_REQUESTS when requests come too fast: wait and retry (3, 6, 12, 24, 30 s...)."""
     wait = first_wait
     for i in range(tries):
@@ -133,16 +140,17 @@ def _with_retry(call, tries: int = 7, first_wait: float = 3.0):
             if "TOO_MANY_REQUESTS" not in str(e) and "429" not in str(e) or i == tries - 1:
                 raise
             time.sleep(wait)
-            wait = min(wait * 2, 30.0)
+            wait = min(wait * 2, 60.0)
 
 
 def fetch_webull_chain(underlying: str = "QQQ", days: int = 21, band: float = 0.06,
                        key: str | None = None, secret: str | None = None, host: str | None = None,
-                       pause: float = 1.1) -> tuple[list[dict], float]:
+                       pause: float = 1.7) -> tuple[list[dict], float]:
     """Option chain (expiries within `days`, strikes within +/- band of spot) with OI, IV and gamma.
     Needs a Webull key with US stock/option market-data access (verify with wb_check.py)."""
     from webull.core.client import ApiClient
     from webull.data.data_client import DataClient
+    _quiet_sdk()
     api = ApiClient(key or os.environ["WB_KEY"], secret or os.environ["WB_SECRET"], "us")
     if host or os.environ.get("WB_HOST"):
         api.add_endpoint("us", host or os.environ["WB_HOST"])

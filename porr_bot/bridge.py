@@ -282,9 +282,10 @@ class Bridge:
                 self._flatten_all("trade window end")
                 self.eod_done_for = now.date()
                 self.save()
-        # morning checks (weekdays): GEX levels at 08:05, "I'm up" at 08:20, a warning if no alerts by 08:40
+        # morning checks (weekdays): GEX levels from 07:00 (Webull allows ~35 requests/min, about 2 min per ticker),
+        # "I'm up" at 08:20, a warning if no alerts by 08:40
         if now.weekday() < 5:
-            if self.gex_job and self.gex_for != now.date() and time(8, 5) <= now.time() < self.trade_end:
+            if self.gex_job and self.gex_for != now.date() and time(7, 0) <= now.time() < self.trade_end:
                 self.gex_for = now.date()
                 threading.Thread(target=self._run_gex, daemon=True).start()
             if now.time() >= time(8, 20) and self.heartbeat_for != now.date() and now.time() < self.trade_end:

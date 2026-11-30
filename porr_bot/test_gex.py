@@ -47,7 +47,7 @@ class TestGex(unittest.TestCase):
             return "ok"
         with um.patch("gex.time.sleep") as sl:
             self.assertEqual(gex._with_retry(f), "ok")
-            self.assertEqual([c.args[0] for c in sl.call_args_list], [3.0, 6.0])
+            self.assertEqual([c.args[0] for c in sl.call_args_list], [5.0, 10.0])
         with self.assertRaises(ValueError):
             gex._with_retry(lambda: (_ for _ in ()).throw(ValueError("other error")))
 
