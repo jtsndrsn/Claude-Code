@@ -1,8 +1,9 @@
 //@version=6
 // Pre-Open Range Reversal  -  Version 3.6
 // v3.6: chart visuals only: planned-trade boxes for each side from the last minutes of the range
-//       (default 5), at least 10 bars wide and growing until the setup fills or is gone, labelled
-//       Fade Long / Fade Short / BO Long / BO Short; the live position box carries the same label.
+//       (default 5), 10 bars wide and sliding right with price until the entry is reached; then a
+//       static position box from the fill bar that extends until TP or stop. Labelled Fade Long /
+//       Fade Short / BO Long / BO Short.
 // v3.5: fade take profit 400 (was 500) and with-trend take profit 800 (was 1000). All 44 months of
 //       1-second data: +$210.1k vs +$211.7k, max drawdown $16.3k vs $23.8k, 2021-23 +$21.3k vs +$4.8k
 //       (costs ~$18k in 2025-26). Owner decision 2026-11-27.
@@ -125,8 +126,8 @@ showRngLbl  = input.bool(true, "Show range size label", group = grpV)
 preOpenMin  = input.int(5, "Show developing range lines (minutes before range end)", minval = 0, maxval = 240, group = grpV, tooltip = "The high/low lines appear this many minutes before the range window ends and move with any new high or low until it closes. 0 = only after the range is final.")
 showOrders  = input.bool(true, "Show working orders (entry, TP, SL lines)", group = grpV, tooltip = "Dotted lines for resting entry orders (fade limits, flip limits, breakout stops) and, while in a trade, dashed take-profit and stop-loss lines (the stop line moves when breakeven triggers). Price tags sit at the right edge.")
 showPosBox  = input.bool(true, "Show position box (entry / target / stop)", group = grpV, tooltip = "Like TradingView's Long/Short Position tool: a target zone from the entry to the take profit and a stop zone from the entry to the stop. When breakeven triggers, the stop zone moves to the new stop and changes to the breakeven color.")
-showPlanBox = input.bool(true, "Show planned trades (Fade/BO Long/Short boxes)", group = grpV, tooltip = "From the last minutes of the range window (same minutes as the developing range lines), draws the trade each side would take: entry, target zone and stop zone, labelled Fade Long / Fade Short on normal days or BO Long / BO Short on breakout days. The box is at least the set number of bars wide and keeps growing until that side fills (the position box takes over) or can no longer trade today.")
-planBars    = input.int(10, "Planned/position box minimum width (bars)", minval = 1, group = grpV)
+showPlanBox = input.bool(true, "Show planned trades (Fade/BO Long/Short boxes)", group = grpV, tooltip = "From the last minutes of the range window (same minutes as the developing range lines), draws the trade each side would take: entry, target zone and stop zone, labelled Fade Long / Fade Short on normal days or BO Long / BO Short on breakout days. Until price reaches the entry the box slides right with the current bar; at the fill a static position box starts at the fill bar and extends until the take profit or stop is hit.")
+planBars    = input.int(10, "Planned box width (bars ahead of price)", minval = 1, group = grpV)
 boxTextSize = input.string("Normal", "Box label size", options = ["Small", "Normal", "Large"], group = grpV)
 showStats   = input.bool(true, "Show stats table", group = grpV)
 grpC = "Colors"
@@ -514,9 +515,9 @@ f_setupName(string id) =>
     str.startswith(id, "BO") or str.startswith(id, "Flip") ? id : "Fade " + id
 
 // Planned trades: before and during the trade window, the trade each side would take (entry, target
-// zone, stop zone). Levels follow the developing range until 08:30. A box is at least planBars wide,
-// keeps growing while the setup is live, is removed when that side fills (the position box takes
-// over) and is left on the chart when the setup expires unfilled.
+// zone, stop zone). Levels follow the developing range until 08:30. Until price reaches the entry the
+// box slides right with the current bar (planBars wide); when that side fills, the static position
+// box takes over at the fill bar; a setup that expires unfilled is removed.
 preBo    = rangeDone ? boDay : (useVixSwitch and not na(vixChg) and vixChg < -vixDrop)
 planWin  = showPlanBox and (showPre or (rangeDone and inTrade and not lastTradeBar)) and not (rangeDone and limitDay)
 longAvail  = preBo ? (allowLong and not boLongUsed and tradesToday < boMaxTrades)
@@ -538,7 +539,10 @@ f_plan(box tb, box sb, int startBar, bool show, bool filled, float entry, int tp
             s := box.new(bar_index, math.max(entry, slPx), bar_index + planBars, math.min(entry, slPx), border_color = color.new(colSlBox, 0), border_width = 2,
                  border_style = line.style_dashed, bgcolor = colSlBox)
         else
-            r = math.max(bar_index + 1, st + planBars)
+            // not filled yet: the box slides right with the current bar
+            r = bar_index + planBars
+            box.set_left(t, bar_index)
+            box.set_left(s, bar_index)
             box.set_right(t, r)
             box.set_top(t, math.max(entry, tpPx))
             box.set_bottom(t, math.min(entry, tpPx))
@@ -547,12 +551,9 @@ f_plan(box tb, box sb, int startBar, bool show, bool filled, float entry, int tp
             box.set_bottom(s, math.min(entry, slPx))
             box.set_text(t, name + " " + str.tostring(entry, format.mintick))
     else if not na(t)
-        if filled
-            box.delete(t)
-            box.delete(s)
-        else
-            box.set_right(t, math.max(bar_index, st + planBars))
-            box.set_right(s, math.max(bar_index, st + planBars))
+        // filled (the position box takes over at the fill bar) or the setup is gone: remove the planned box
+        box.delete(t)
+        box.delete(s)
         t := na
         s := na
     [t, s, st]
@@ -590,7 +591,7 @@ if not na(tpBox) and (not inPos or curEntryBar != boxEntryBar)
 if showPosBox and inPos
     stopInProfit = (strategy.position_size > 0 and posSl > entryPx) or (strategy.position_size < 0 and posSl < entryPx)
     slCol = stopInProfit ? colBeBox : colSlBox
-    rightEdge = math.max(bar_index + 1, curEntryBar + planBars)
+    rightEdge = bar_index + 1          // static from the fill bar, extends until TP or stop is hit
     if na(tpBox)
         boxEntryBar := curEntryBar
         isLongPos = strategy.position_size > 0
