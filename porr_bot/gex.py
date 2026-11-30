@@ -99,8 +99,24 @@ def gamma_flip(options: list[dict], spot: float, today: date, span: float = 0.10
     return best
 
 
-def levels(options: list[dict], spot: float, nq: float | None = None, today: date | None = None) -> dict:
+def live_options(options: list[dict], today: date, now: datetime | None = None) -> list[dict]:
+    """Drop expired contracts: expiry before `today`, or today's expiry once options stop trading (15:00 CT).
+    After the close, today's expiring options have huge gamma at the money and would pin both walls to the
+    closing price."""
+    now = now or datetime.now(CT)
+    after_close = now.date() > today or (now.date() == today and now.timetz().replace(tzinfo=None) >= datetime(2000, 1, 1, 15, 0).time())
+    keep = []
+    for o in options:
+        e = date.fromisoformat(o["expiry"])
+        if e > today or (e == today and not after_close):
+            keep.append(o)
+    return keep
+
+
+def levels(options: list[dict], spot: float, nq: float | None = None, today: date | None = None,
+           now: datetime | None = None) -> dict:
     today = today or datetime.now(CT).date()
+    options = live_options(options, today, now)
     prof = profile(options, spot, today)
     if not prof:
         raise ValueError("no usable options (need open_interest and gamma or iv)")
@@ -315,7 +331,8 @@ def main(argv=None):
     else:
         ap.error("use --from-json or --webull")
     today = date.fromisoformat(a.date) if a.date else None
-    res = levels(chain, spot, a.nq, today)
+    as_of = datetime.combine(today, datetime.min.time().replace(hour=7), CT) if today else None   # --date = that morning
+    res = levels(chain, spot, a.nq, today, as_of)
     print(summary(res, a.underlying))
     print("  biggest strikes (net bn $/1%):", ", ".join(f"{k:g}: {v:+.2f}" for k, v in res["top_strikes"]))
     if a.log:
