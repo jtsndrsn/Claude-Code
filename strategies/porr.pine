@@ -3,7 +3,8 @@
 // v3.6: chart visuals only: planned-trade boxes for each side from the last minutes of the range
 //       (default 5), 10 bars wide and sliding right with price until the entry is reached; then a
 //       static position box from the fill bar that extends until TP or stop. Labelled Fade Long /
-//       Fade Short / BO Long / BO Short.
+//       Fade Short / BO Long / BO Short. GEX inputs: call wall / gamma flip / put wall (NQ prices)
+//       drawn as dashed lines for the date entered.
 // v3.5: fade take profit 400 (was 500) and with-trend take profit 800 (was 1000). All 44 months of
 //       1-second data: +$210.1k vs +$211.7k, max drawdown $16.3k vs $23.8k, 2021-23 +$21.3k vs +$4.8k
 //       (costs ~$18k in 2025-26). Owner decision 2026-11-27.
@@ -130,6 +131,16 @@ showPlanBox = input.bool(true, "Show planned trades (Fade/BO Long/Short boxes)",
 planBars    = input.int(10, "Planned box width (bars ahead of price)", minval = 1, group = grpV)
 boxTextSize = input.string("Normal", "Box label size", options = ["Small", "Normal", "Large"], group = grpV)
 showStats   = input.bool(true, "Show stats table", group = grpV)
+grpG = "GEX levels (enter each morning)"
+showGex   = input.bool(true, "Show GEX levels", group = grpG, tooltip = "Gamma exposure levels in NQ/MNQ prices from the bridge's 08:20 email or /status page (or gex.py). TradingView scripts cannot download options data, so type today's values here. Lines only show on the date entered, so yesterday's levels never linger.")
+gexDate   = input.string("2026-11-30", "GEX date (YYYY-MM-DD)", group = grpG)
+gexCall   = input.float(27170.25, "Call wall (NQ)", step = 0.25, group = grpG)
+gexFlip   = input.float(26915.5, "Gamma flip (NQ)", step = 0.25, group = grpG)
+gexPut    = input.float(26758.5, "Put wall (NQ)", step = 0.25, group = grpG)
+colGexCall = input.color(color.new(color.green, 30), "Call wall line", group = grpG)
+colGexFlip = input.color(color.new(color.yellow, 30), "Gamma flip line", group = grpG)
+colGexPut  = input.color(color.new(color.red, 30), "Put wall line", group = grpG)
+
 grpC = "Colors"
 colHigh    = input.color(color.new(color.red, 40),     "Range high line",          group = grpC)
 colLow     = input.color(color.new(color.green, 40),   "Range low line",           group = grpC)
@@ -636,6 +647,18 @@ lbBoS   := f_tag(lbBoS,   pxBoShort,  "Sell stop",  color.new(colSellStp, 0))
 lbTp    := f_tag(lbTp,    pxTp,       "TP",         color.new(colTpBox, 0))
 lbSl    := f_tag(lbSl,    pxSl,       "SL",         color.new(colSlBox, 0))
 plot(showTrend ? htfEma : na, "Trend EMA", trendUp ? color.teal : color.orange, 2)
+
+// GEX levels for the date entered (whole session of that date, Central time)
+gexToday = showGex and str.format_time(time, "yyyy-MM-dd", tz) == gexDate
+plot(gexToday and gexCall > 0 ? gexCall : na, "GEX call wall", colGexCall, 2, plot.style_linebr, linestyle = plot.linestyle_dashed)
+plot(gexToday and gexFlip > 0 ? gexFlip : na, "GEX gamma flip", colGexFlip, 2, plot.style_linebr, linestyle = plot.linestyle_dashed)
+plot(gexToday and gexPut > 0 ? gexPut : na, "GEX put wall", colGexPut, 2, plot.style_linebr, linestyle = plot.linestyle_dashed)
+var label lbGexC = na
+var label lbGexF = na
+var label lbGexP = na
+lbGexC := f_tag(lbGexC, gexToday and gexCall > 0 ? gexCall : na, "Call wall", color.new(colGexCall, 0))
+lbGexF := f_tag(lbGexF, gexToday and gexFlip > 0 ? gexFlip : na, "Gamma flip", color.new(colGexFlip, 0))
+lbGexP := f_tag(lbGexP, gexToday and gexPut > 0 ? gexPut : na, "Put wall", color.new(colGexPut, 0))
 
 // ---------- End of day ----------
 // Retire the day's levels when the trade window closes, so a day with no range bars
