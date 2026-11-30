@@ -24,6 +24,12 @@ No PC or Claude session needs to be running.
     the old `ERJU7...` ID is invalid). Webull can change it; to check, in the Render Shell (already in porr_bot):
     `WB_KEY=$WEBULL_PAPER_APP_KEY WB_SECRET=$WEBULL_PAPER_APP_SECRET python wb_check.py`
   - optional STATUS_KEY: protects the /status page (open `/status?key=...`)
+  - optional GEX levels (gamma exposure, `gex.py`): GEX_ENABLED=true runs it once each weekday at 08:05 CT and
+    adds the call wall / put wall / gamma flip (QQQ and NQ prices) to the 08:20 email, the /status page and
+    `/var/data/gex_log.csv`. Needs a Webull key with US options market data: check first with wb_check.py
+    ("QQQ option contracts / snapshot" lines). Optional: WEBULL_DATA_APP_KEY / WEBULL_DATA_APP_SECRET (if the
+    market-data key differs from the trading key), WEBULL_DATA_HOST (default: same host as trading),
+    GEX_UNDERLYING (default QQQ). A failure only logs "GEX levels failed" and never affects trading.
   - PORR_SYMBOL=MNQZ6 (roll each quarter: H/M/U/Z), PORR_MAX_CONTRACTS=1
   - secrets: WEBULL_PAPER_APP_KEY, WEBULL_PAPER_APP_SECRET, BRIDGE_PASSPHRASE
   - email: EMAIL_TO, EMAIL_FROM (the user's Gmail), SMTP_PASSWORD (Gmail App Password, 16 letters, no spaces)

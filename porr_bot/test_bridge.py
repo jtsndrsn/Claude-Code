@@ -97,6 +97,39 @@ class BridgeTest(unittest.TestCase):
         self.assertIn("PORR bridge: NO ALERTS from TradingView", notes)
         n = len(notes); b.tick_loop_once(); self.assertEqual(len(notes), n)
 
+    def test_gex_job_runs_once_and_goes_into_heartbeat(self):
+        import threading as th
+        notes = []; calls = []
+        b, _ = mk(notify=lambda s, m: notes.append((s, m)))
+        b.gex_log = os.path.join(tempfile.mkdtemp(), "gex.csv")
+        def job():
+            calls.append(1)
+            return {"date": T0.date().isoformat(), "spot": 600.0, "nq": 24600.0, "regime": "positive", "total_gex_bn": 1.5,
+                    "call_wall": 610.0, "put_wall": 590.0, "gamma_flip": 597.5, "call_wall_nq": 25010.0,
+                    "put_wall_nq": 24190.0, "gamma_flip_nq": 24497.5, "contracts": 10, "top_strikes": [], "underlying": "QQQ"}
+        b.gex_job = job
+        b.clock = T0.replace(hour=8, minute=0); b.tick_loop_once(); self.assertEqual(calls, [])     # too early
+        b.clock = T0.replace(hour=8, minute=6); b.tick_loop_once(); b.tick_loop_once()
+        for t in th.enumerate():
+            if t is not th.current_thread() and t.daemon: t.join(2)
+        self.assertEqual(calls, [1])
+        self.assertIn("call wall 610", b.gex_last["text"])
+        self.assertTrue(os.path.exists(b.gex_log))
+        b.clock = T0.replace(hour=8, minute=21); b.tick_loop_once()
+        self.assertIn("call wall 610", notes[-1][1])
+        self.assertIn("Gamma exposure", status_html(b))
+
+    def test_gex_failure_does_not_break_the_loop(self):
+        import threading as th
+        b, _ = mk()
+        b.gex_job = lambda: (_ for _ in ()).throw(RuntimeError("no market data permission"))
+        b.clock = T0.replace(hour=8, minute=6); b.tick_loop_once()
+        for t in th.enumerate():
+            if t is not th.current_thread() and t.daemon: t.join(2)
+        self.assertIsNone(b.gex_last)
+        self.assertTrue(any("GEX levels failed" in x for _, x in b.events))
+        b.clock = T0.replace(hour=8, minute=21); b.tick_loop_once()     # heartbeat still works
+
     def test_no_silence_warning_when_alerts_arrive(self):
         notes = []
         b, _ = mk(notify=lambda s, m: notes.append(s))
