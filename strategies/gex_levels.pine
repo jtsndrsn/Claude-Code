@@ -1,0 +1,125 @@
+//@version=6
+// GEX Levels - any symbol
+// Draws gamma exposure (GEX) levels: call wall, gamma flip, put wall, plus up to 4 extra levels.
+// TradingView scripts cannot download options data, so the levels come from you:
+//   - Paste box: paste one line, e.g. from Claude, the PORR bridge email or gex.py:
+//       date=2026-11-30, call=27170.25, flip=26915.5, put=26758.5, extra=27000|26850
+//     (keys in any order; "extra" = up to 4 levels separated by |; date optional)
+//   - Manual: switch "Source" to Manual and type the numbers.
+// Levels must be in THIS chart's price (e.g. NQ prices on an NQ/MNQ chart, QQQ prices on QQQ).
+// Regime: price above the gamma flip = positive gamma (dealers dampen moves, mean reversion);
+//         below = negative gamma (dealers chase moves, trends and breakouts).
+indicator("GEX Levels", shorttitle = "GEX", overlay = true, max_labels_count = 50, max_lines_count = 50)
+
+grpS = "Source"
+src       = input.string("Paste", "Source", options = ["Paste", "Manual"], group = grpS)
+pasteTxt  = input.text_area("date=2026-11-30, call=27170.25, flip=26915.5, put=26758.5", "Paste levels here", group = grpS)
+grpM = "Manual levels"
+mDate  = input.string("", "Date (YYYY-MM-DD, blank = any day)", group = grpM)
+mCall  = input.float(0, "Call wall", step = 0.01, group = grpM)
+mFlip  = input.float(0, "Gamma flip", step = 0.01, group = grpM)
+mPut   = input.float(0, "Put wall", step = 0.01, group = grpM)
+mX1    = input.float(0, "Extra level 1", step = 0.01, group = grpM)
+mX2    = input.float(0, "Extra level 2", step = 0.01, group = grpM)
+mX3    = input.float(0, "Extra level 3", step = 0.01, group = grpM)
+mX4    = input.float(0, "Extra level 4", step = 0.01, group = grpM)
+grpD = "Display"
+onlyDate  = input.bool(true, "Only show on the levels' date", group = grpD, tooltip = "Lines appear only on bars of that date (exchange time zone), so old levels never linger. Off = show on every bar. Ignored when no date is given.")
+tz        = input.string("America/Chicago", "Time zone for the date", group = grpD)
+extendR   = input.bool(true, "Extend lines to the right edge", group = grpD)
+showTags  = input.bool(true, "Price tags", group = grpD)
+showReg   = input.bool(true, "Show regime box (above/below the flip)", group = grpD)
+lineW     = input.int(2, "Line width", minval = 1, maxval = 4, group = grpD)
+grpC = "Colors"
+cCall  = input.color(color.new(color.green, 20), "Call wall", group = grpC)
+cFlip  = input.color(color.new(color.yellow, 20), "Gamma flip", group = grpC)
+cPut   = input.color(color.new(color.red, 20), "Put wall", group = grpC)
+cExtra = input.color(color.new(color.gray, 30), "Extra levels", group = grpC)
+
+// ---------- parse the paste box ----------
+f_num(string v) =>
+    float x = str.tonumber(str.replace_all(str.trim(v), ",", ""))
+    x
+var string  pDate = ""
+var float   pCall = na
+var float   pFlip = na
+var float   pPut  = na
+var array<float> pExtra = array.new_float()
+if barstate.isfirst
+    // accept "," or ";" or new lines between pairs; "," inside numbers (27,170.25) is not supported - use 27170.25
+    txt = str.replace_all(str.replace_all(pasteTxt, "\n", ";"), ",", ";")
+    for part in str.split(txt, ";")
+        kv = str.split(part, "=")
+        if array.size(kv) == 2
+            k = str.lower(str.trim(array.get(kv, 0)))
+            v = str.trim(array.get(kv, 1))
+            if k == "date"
+                pDate := v
+            else if k == "call" or k == "call wall" or k == "cw"
+                pCall := f_num(v)
+            else if k == "flip" or k == "gamma flip" or k == "zero gamma"
+                pFlip := f_num(v)
+            else if k == "put" or k == "put wall" or k == "pw"
+                pPut := f_num(v)
+            else if k == "extra" or k == "levels"
+                for e in str.split(v, "|")
+                    x = f_num(e)
+                    if not na(x) and array.size(pExtra) < 4
+                        array.push(pExtra, x)
+
+useP  = src == "Paste"
+lDate = useP ? pDate : mDate
+lCall = useP ? pCall : (mCall > 0 ? mCall : na)
+lFlip = useP ? pFlip : (mFlip > 0 ? mFlip : na)
+lPut  = useP ? pPut  : (mPut  > 0 ? mPut  : na)
+f_x(int i, float m) =>
+    useP ? (array.size(pExtra) > i ? array.get(pExtra, i) : na) : (m > 0 ? m : na)
+x1 = f_x(0, mX1)
+x2 = f_x(1, mX2)
+x3 = f_x(2, mX3)
+x4 = f_x(3, mX4)
+
+onDay = not onlyDate or lDate == "" or str.format_time(time, "yyyy-MM-dd", tz) == lDate
+v(float p) => onDay ? p : na
+
+plot(v(lCall), "Call wall",  cCall,  lineW, plot.style_linebr)
+plot(v(lFlip), "Gamma flip", cFlip,  lineW, plot.style_linebr)
+plot(v(lPut),  "Put wall",   cPut,   lineW, plot.style_linebr)
+plot(v(x1), "Extra 1", cExtra, 1, plot.style_linebr)
+plot(v(x2), "Extra 2", cExtra, 1, plot.style_linebr)
+plot(v(x3), "Extra 3", cExtra, 1, plot.style_linebr)
+plot(v(x4), "Extra 4", cExtra, 1, plot.style_linebr)
+
+// lines to the right edge + price tags (redrawn on the last bar only)
+var array<line>  lns  = array.new<line>()
+var array<label> lbls = array.new<label>()
+if barstate.islast
+    for l in lns
+        line.delete(l)
+    for b in lbls
+        label.delete(b)
+    array.clear(lns)
+    array.clear(lbls)
+    if onDay
+        prices = array.from(lCall, lFlip, lPut, x1, x2, x3, x4)
+        names  = array.from("Call wall", "Gamma flip", "Put wall", "Level", "Level", "Level", "Level")
+        cols   = array.from(cCall, cFlip, cPut, cExtra, cExtra, cExtra, cExtra)
+        for i = 0 to 6
+            p = array.get(prices, i)
+            if not na(p)
+                c = array.get(cols, i)
+                if extendR
+                    array.push(lns, line.new(bar_index - 1, p, bar_index, p, extend = extend.right, color = c, width = i < 3 ? lineW : 1, style = line.style_dashed))
+                if showTags
+                    array.push(lbls, label.new(bar_index + 3, p, array.get(names, i) + " " + str.tostring(p, format.mintick),
+                         style = label.style_label_left, color = color.new(c, 10), textcolor = color.white, size = size.small))
+
+// regime box
+var table reg = table.new(position.top_right, 1, 1)
+if showReg and barstate.islast
+    if onDay and not na(lFlip)
+        pos = close >= lFlip
+        table.cell(reg, 0, 0, (pos ? "Positive gamma" : "Negative gamma") + "\n" + (pos ? "above" : "below") + " flip " + str.tostring(lFlip, format.mintick),
+             bgcolor = color.new(pos ? color.green : color.red, 70), text_color = chart.fg_color, text_size = size.small)
+    else
+        table.clear(reg, 0, 0)

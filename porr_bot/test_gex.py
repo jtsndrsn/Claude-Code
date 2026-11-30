@@ -41,6 +41,8 @@ class TestGex(unittest.TestCase):
         import os, tempfile
         r = gex.levels([opt("CALL", 610, 1000), opt("PUT", 590, 1000)], 600.0, nq=24600.0, today=TODAY)
         self.assertIn("call wall 610", gex.summary(r))
+        self.assertEqual(gex.paste_line(r), "date=2026-11-30, call=25010, flip=" + gex.paste_line(r).split("flip=")[1].split(",")[0] + ", put=24190")
+        self.assertTrue(gex.paste_line(r, use_nq=False).startswith("date=2026-11-30, call=610"))
         path = os.path.join(tempfile.mkdtemp(), "g.csv")
         gex.append_log(path, r, "QQQ"); gex.append_log(path, r, "QQQ")
         self.assertEqual(len(open(path).read().strip().splitlines()), 3)

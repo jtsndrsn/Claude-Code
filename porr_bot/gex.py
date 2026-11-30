@@ -131,7 +131,14 @@ def fetch_webull_chain(underlying: str = "QQQ", days: int = 35, band: float = 0.
     if host or os.environ.get("WB_HOST"):
         api.add_endpoint("us", host or os.environ["WB_HOST"])
     dc = DataClient(api)
-    snap = dc.market_data.get_snapshot(underlying, "US_ETF" if underlying in ("QQQ",) else "US_STOCK").json()
+    snap = None
+    for cat in (("US_ETF", "US_STOCK") if underlying in ("QQQ", "SPY", "IWM", "DIA") else ("US_STOCK", "US_ETF")):
+        try:
+            snap = dc.market_data.get_snapshot(underlying, cat).json()
+            if snap:
+                break
+        except Exception:
+            continue
     q = snap[0] if isinstance(snap, list) else snap
     spot = float(q["price"])
     try:                                   # before the open the last trade can be stale: prefer the quote mid
@@ -201,12 +208,29 @@ def append_log(path: str, res: dict, underlying: str) -> None:
         w.writerow(dict(res, underlying=underlying, time_ct=datetime.now(CT).strftime("%H:%M")))
 
 
+def paste_line(res: dict, use_nq: bool = True) -> str:
+    """One line for the 'GEX Levels' TradingView indicator's paste box (NQ prices when available)."""
+    conv = use_nq and res.get("ratio")
+    px = (lambda x: round(x * res["ratio"] * 4) / 4) if conv else (lambda x: x)
+    fmt = lambda x: f"{px(x):.2f}".rstrip("0").rstrip(".")
+    parts = [f"date={res['date']}", f"call={fmt(res['call_wall'])}"]
+    if res.get("gamma_flip"):
+        parts.append(f"flip={fmt(res['gamma_flip'])}")
+    parts.append(f"put={fmt(res['put_wall'])}")
+    walls = {res["call_wall"], res["put_wall"]}
+    extra = [k for k, _ in res.get("top_strikes", []) if k not in walls][:4]
+    if extra:
+        parts.append("extra=" + "|".join(fmt(k) for k in extra))
+    return ", ".join(parts)
+
+
 def summary(res: dict, underlying: str = "QQQ") -> str:
     nq = lambda k: f" (NQ {res[k + '_nq']:,.2f})" if res.get(k + "_nq") else ""
     flip = f"{res['gamma_flip']:,.2f}{nq('gamma_flip')}" if res.get("gamma_flip") else "none within +/-10%"
     return (f"GEX {res['date']} {underlying} {res['spot']:,.2f}: {res['regime']} gamma ({res['total_gex_bn']:+.2f} bn $/1%)\n"
             f"  call wall {res['call_wall']:,.2f}{nq('call_wall')} | put wall {res['put_wall']:,.2f}{nq('put_wall')} | "
-            f"gamma flip {flip}")
+            f"gamma flip {flip}\n"
+            f"  paste into the GEX Levels indicator: {paste_line(res)}")
 
 
 def main(argv=None):
