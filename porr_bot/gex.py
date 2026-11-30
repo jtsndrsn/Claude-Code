@@ -30,7 +30,7 @@ import json
 import math
 import os
 import time
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 CT = ZoneInfo("America/Chicago")
@@ -132,11 +132,19 @@ def fetch_webull_chain(underlying: str = "QQQ", days: int = 35, band: float = 0.
         api.add_endpoint("us", host or os.environ["WB_HOST"])
     dc = DataClient(api)
     snap = dc.market_data.get_snapshot(underlying, "US_ETF" if underlying in ("QQQ",) else "US_STOCK").json()
-    spot = float((snap[0] if isinstance(snap, list) else snap)["price"])
+    q = snap[0] if isinstance(snap, list) else snap
+    spot = float(q["price"])
+    try:                                   # before the open the last trade can be stale: prefer the quote mid
+        bid, ask = float(q.get("bid") or 0), float(q.get("ask") or 0)
+        if bid > 0 and ask > 0 and ask - bid < 0.01 * spot:
+            spot = (bid + ask) / 2
+    except (TypeError, ValueError):
+        pass
     today = datetime.now(CT).date()
     contracts, last = [], None
     while True:
-        r = dc.instrument.get_option_contracts(underlying_symbols=underlying, end_date=today.isoformat(),
+        # end_date is an UPPER bound on expiry (checked against Webull 2026-11-30)
+        r = dc.instrument.get_option_contracts(underlying_symbols=underlying, end_date=(today + timedelta(days=days)).isoformat(),
                                                strike_price_gte=f"{spot*(1-band):.0f}", strike_price_lte=f"{spot*(1+band):.0f}",
                                                page_size=1000, last_instrument_id=last).json()
         page = r if isinstance(r, list) else r.get("data", [])
