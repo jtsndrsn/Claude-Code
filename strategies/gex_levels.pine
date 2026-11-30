@@ -159,9 +159,11 @@ if barstate.islast
                          style = label.style_label_left, color = color.new(c, 10), textcolor = color.white, size = size.small, tooltip = array.get(tips, i)))
 
 // heatmap: one band per strike, from the first bar of the levels' date to the right edge
-var int dayStart = na
-if onDay and (na(dayStart) or not onDay[1])
-    dayStart := bar_index
+var int dayStart = na          // time of the first bar of the levels' date (time-anchored: no bar-count limit)
+var bool prevOn = false
+if onDay and (na(dayStart) or not prevOn)
+    dayStart := time
+prevOn := onDay
 f_step(array<float> ks) =>
     float st = na
     if array.size(ks) > 1
@@ -193,18 +195,18 @@ if barstate.islast
             if useGex
                 v = array.get(hG, i)
                 c = color.new(v >= 0 ? cHeatPos : cHeatNeg, f_alpha(v, mx))
-                array.push(hb, box.new(dayStart, k + half, bar_index, k - half, border_color = color.new(color.black, 100), bgcolor = c, extend = extend.right,
+                array.push(hb, box.new(dayStart, k + half, time, k - half, xloc = xloc.bar_time, border_color = color.new(color.black, 100), bgcolor = c, extend = extend.right,
                      text = heatLbl ? (v >= 0 ? "+" : "") + str.tostring(v, "#") + "M" : "", text_size = size.tiny, text_color = chart.fg_color, text_halign = text.align_right))
             else if heatMode == "Total OI"
                 t = array.get(oC, i) + array.get(oP, i)
-                array.push(hb, box.new(dayStart, k + half, bar_index, k - half, border_color = color.new(color.black, 100), bgcolor = color.new(cHeatTot, f_alpha(t, mx)), extend = extend.right,
+                array.push(hb, box.new(dayStart, k + half, time, k - half, xloc = xloc.bar_time, border_color = color.new(color.black, 100), bgcolor = color.new(cHeatTot, f_alpha(t, mx)), extend = extend.right,
                      text = heatLbl ? str.tostring(t, "#,###") : "", text_size = size.tiny, text_color = chart.fg_color, text_halign = text.align_right))
             else
                 cc = array.get(oC, i)
                 pp = array.get(oP, i)
-                array.push(hb, box.new(dayStart, k + half, bar_index, k, border_color = color.new(color.black, 100), bgcolor = color.new(cHeatPos, f_alpha(cc, mx)), extend = extend.right,
+                array.push(hb, box.new(dayStart, k + half, time, k, xloc = xloc.bar_time, border_color = color.new(color.black, 100), bgcolor = color.new(cHeatPos, f_alpha(cc, mx)), extend = extend.right,
                      text = heatLbl ? "C " + str.tostring(cc, "#,###") : "", text_size = size.tiny, text_color = chart.fg_color, text_halign = text.align_right))
-                array.push(hb, box.new(dayStart, k, bar_index, k - half, border_color = color.new(color.black, 100), bgcolor = color.new(cHeatNeg, f_alpha(pp, mx)), extend = extend.right,
+                array.push(hb, box.new(dayStart, k, time, k - half, xloc = xloc.bar_time, border_color = color.new(color.black, 100), bgcolor = color.new(cHeatNeg, f_alpha(pp, mx)), extend = extend.right,
                      text = heatLbl ? "P " + str.tostring(pp, "#,###") : "", text_size = size.tiny, text_color = chart.fg_color, text_halign = text.align_right))
 
 // regime box
