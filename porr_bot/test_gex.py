@@ -37,6 +37,20 @@ class TestGex(unittest.TestCase):
         self.assertAlmostEqual(p[600.0]["call"], 0.01 * 1000 * 100 * 600 * 600 * 0.01)
         self.assertEqual(p[600.0]["put"], 0.0)
 
+    def test_retry_on_rate_limit(self):
+        import unittest.mock as um
+        calls = []
+        def f():
+            calls.append(1)
+            if len(calls) < 3:
+                raise RuntimeError("HTTP Status: 429, Code: TOO_MANY_REQUESTS")
+            return "ok"
+        with um.patch("gex.time.sleep") as sl:
+            self.assertEqual(gex._with_retry(f), "ok")
+            self.assertEqual([c.args[0] for c in sl.call_args_list], [3.0, 6.0])
+        with self.assertRaises(ValueError):
+            gex._with_retry(lambda: (_ for _ in ()).throw(ValueError("other error")))
+
     def test_summary_and_log(self):
         import os, tempfile
         r = gex.levels([opt("CALL", 610, 1000), opt("PUT", 590, 1000)], 600.0, nq=24600.0, today=TODAY)
