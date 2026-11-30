@@ -108,7 +108,7 @@ class BridgeTest(unittest.TestCase):
                     "call_wall": 610.0, "put_wall": 590.0, "gamma_flip": 597.5, "call_wall_nq": 25010.0,
                     "put_wall_nq": 24190.0, "gamma_flip_nq": 24497.5, "contracts": 10, "top_strikes": [], "underlying": "QQQ"}
         b.gex_job = job
-        b.clock = T0.replace(hour=8, minute=0); b.tick_loop_once(); self.assertEqual(calls, [])     # too early
+        b.clock = T0.replace(hour=6, minute=59); b.tick_loop_once(); self.assertEqual(calls, [])    # too early
         b.clock = T0.replace(hour=8, minute=6); b.tick_loop_once(); b.tick_loop_once()
         for t in th.enumerate():
             if t is not th.current_thread() and t.daemon: t.join(2)
