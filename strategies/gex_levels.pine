@@ -1,0 +1,238 @@
+//@version=6
+// GEX Levels - any symbol
+// Draws gamma exposure (GEX) levels: call wall, gamma flip, put wall, plus up to 4 extra levels.
+// TradingView scripts cannot download options data, so the levels come from you:
+//   - Paste box: paste one line, e.g. from Claude, the PORR bridge email or gex.py:
+//       date=2026-11-30, call=27170.25, flip=26915.5, put=26758.5, extra=27000|26850
+//     (keys in any order; "extra" = up to 4 levels separated by |; date optional)
+//   - Manual: switch "Source" to Manual and type the numbers.
+//   - Heatmap: add gex=price:value|price:value|... (net GEX, $M per 1%) and/or
+//     oi=price:calls/puts|... to the same paste box (gex.py prints both); see the Heatmap settings.
+// Levels must be in THIS chart's price (e.g. NQ prices on an NQ/MNQ chart, QQQ prices on QQQ).
+// Regime: price above the gamma flip = positive gamma (dealers dampen moves, mean reversion);
+//         below = negative gamma (dealers chase moves, trends and breakouts).
+// How it is used: call wall = likely resistance / magnet, put wall = likely support; in positive gamma
+// the walls tend to hold (fade moves into them), in negative gamma breaks of the walls can run.
+// These are tendencies from option positioning (assumes dealers long calls / short puts), not signals.
+indicator("GEX Levels", shorttitle = "GEX", overlay = true, max_labels_count = 50, max_lines_count = 50, max_boxes_count = 300)
+
+grpS = "Source"
+src       = input.string("Paste", "Source", options = ["Paste", "Manual"], group = grpS)
+pasteTxt  = input.text_area("date=2026-11-30, call=27170.25, flip=26915.5, put=26758.5, gex=26347:-333|26635:-244|26964.5:+223|27046.75:+170", "Paste levels here", group = grpS, tooltip = "One line: date=YYYY-MM-DD, call=..., flip=..., put=..., extra=a|b|c (numbers without commas). Ask Claude for 'GEX line for <ticker>' or copy it from the PORR bridge email / gex.py.")
+grpM = "Manual levels"
+mDate  = input.string("", "Date (YYYY-MM-DD, blank = any day)", group = grpM)
+mCall  = input.float(0, "Call wall", step = 0.01, group = grpM, tooltip = "Strike with the most call gamma. Dealers who are short these calls sell as price rises toward it, so it often acts as RESISTANCE, or a magnet price is pulled to into expiration.")
+mFlip  = input.float(0, "Gamma flip", step = 0.01, group = grpM, tooltip = "Price where dealers' total gamma changes sign. ABOVE it they buy dips and sell rips (calmer, range-bound). BELOW it they sell into drops and buy into rallies (faster, trending moves).")
+mPut   = input.float(0, "Put wall", step = 0.01, group = grpM, tooltip = "Strike with the most put gamma. It often acts as SUPPORT in positive gamma; in negative gamma a break below it can speed up the selling.")
+mX1    = input.float(0, "Extra level 1", step = 0.01, group = grpM)
+mX2    = input.float(0, "Extra level 2", step = 0.01, group = grpM)
+mX3    = input.float(0, "Extra level 3", step = 0.01, group = grpM)
+mX4    = input.float(0, "Extra level 4", step = 0.01, group = grpM)
+grpD = "Display"
+onlyDate  = input.bool(true, "Only show on the levels' date", group = grpD, tooltip = "Lines appear only on bars of that date (exchange time zone), so old levels never linger. Off = show on every bar. Ignored when no date is given.")
+tz        = input.string("America/Chicago", "Time zone for the date", group = grpD)
+extendR   = input.bool(true, "Extend lines to the right edge", group = grpD)
+showTags  = input.bool(true, "Price tags", group = grpD)
+showReg   = input.bool(true, "Show regime box (above/below the flip)", group = grpD, tooltip = "Top right: whether price is above the gamma flip (positive gamma: moves tend to be damped and revert) or below it (negative gamma: moves tend to extend), with what that usually means for trading.")
+showGuide = input.bool(true, "Show 'how to read' guide", group = grpD, tooltip = "A short guide in the bottom-right corner explaining each line. Turn off once you know it.")
+lineW     = input.int(2, "Line width", minval = 1, maxval = 4, group = grpD)
+grpH = "Heatmap (strike by strike)"
+heatMode  = input.string("Net GEX", "Heatmap", options = ["Net GEX", "Call vs put OI", "Total OI", "Off"], group = grpH, tooltip = "Shaded band at each strike from the gex=... or oi=... part of the paste box (both come from gex.py / Claude). Net GEX: green = positive (call-heavy, dampening), red = negative (put-heavy); darker = bigger. Call vs put OI: green upper half = calls, red lower half = puts. Total OI: one color, darker = more contracts. Needs oi=... for the two OI modes.")
+heatOpac  = input.int(25, "Darkest shade (transparency %)", minval = 0, maxval = 90, group = grpH, tooltip = "Transparency of the biggest strike; smaller strikes fade toward fully transparent.")
+heatLbl   = input.bool(true, "Show values on the bands", group = grpH)
+heatHt    = input.float(0.8, "Band height (share of strike spacing)", minval = 0.1, maxval = 1.0, step = 0.1, group = grpH)
+cHeatPos  = input.color(color.green, "Positive / calls", group = grpH)
+cHeatNeg  = input.color(color.red, "Negative / puts", group = grpH)
+cHeatTot  = input.color(color.blue, "Total OI", group = grpH)
+
+grpC = "Colors"
+cCall  = input.color(color.new(color.green, 20), "Call wall", group = grpC)
+cFlip  = input.color(color.new(color.yellow, 20), "Gamma flip", group = grpC)
+cPut   = input.color(color.new(color.red, 20), "Put wall", group = grpC)
+cExtra = input.color(color.new(color.gray, 30), "Extra levels", group = grpC)
+
+// ---------- parse the paste box ----------
+f_num(string v) =>
+    float x = str.tonumber(str.replace_all(str.trim(v), ",", ""))
+    x
+var string  pDate = ""
+var float   pCall = na
+var float   pFlip = na
+var float   pPut  = na
+var array<float> pExtra = array.new_float()
+var array<float> hK  = array.new_float()     // heatmap strikes (chart prices)
+var array<float> hG  = array.new_float()     // net GEX ($M per 1%)
+var array<float> oK  = array.new_float()
+var array<float> oC  = array.new_float()     // call OI
+var array<float> oP  = array.new_float()     // put OI
+if barstate.isfirst
+    // accept "," or ";" or new lines between pairs; "," inside numbers (27,170.25) is not supported - use 27170.25
+    txt = str.replace_all(str.replace_all(pasteTxt, "\n", ";"), ",", ";")
+    for part in str.split(txt, ";")
+        kv = str.split(part, "=")
+        if array.size(kv) == 2
+            k = str.lower(str.trim(array.get(kv, 0)))
+            v = str.trim(array.get(kv, 1))
+            if k == "date"
+                pDate := v
+            else if k == "call" or k == "call wall" or k == "cw"
+                pCall := f_num(v)
+            else if k == "flip" or k == "gamma flip" or k == "zero gamma"
+                pFlip := f_num(v)
+            else if k == "put" or k == "put wall" or k == "pw"
+                pPut := f_num(v)
+            else if k == "extra" or k == "levels"
+                for e in str.split(v, "|")
+                    x = f_num(e)
+                    if not na(x) and array.size(pExtra) < 4
+                        array.push(pExtra, x)
+            else if k == "gex" or k == "heat"
+                for e in str.split(v, "|")
+                    sv = str.split(e, ":")
+                    if array.size(sv) == 2
+                        kk = f_num(array.get(sv, 0))
+                        vv = f_num(str.replace_all(array.get(sv, 1), "+", ""))
+                        if not na(kk) and not na(vv)
+                            array.push(hK, kk)
+                            array.push(hG, vv)
+            else if k == "oi"
+                for e in str.split(v, "|")
+                    sv = str.split(e, ":")
+                    if array.size(sv) == 2
+                        cp = str.split(array.get(sv, 1), "/")
+                        kk = f_num(array.get(sv, 0))
+                        if not na(kk) and array.size(cp) == 2
+                            array.push(oK, kk)
+                            array.push(oC, nz(f_num(array.get(cp, 0))))
+                            array.push(oP, nz(f_num(array.get(cp, 1))))
+
+useP  = src == "Paste"
+lDate = useP ? pDate : mDate
+lCall = useP ? pCall : (mCall > 0 ? mCall : na)
+lFlip = useP ? pFlip : (mFlip > 0 ? mFlip : na)
+lPut  = useP ? pPut  : (mPut  > 0 ? mPut  : na)
+f_x(int i, float m) =>
+    useP ? (array.size(pExtra) > i ? array.get(pExtra, i) : na) : (m > 0 ? m : na)
+x1 = f_x(0, mX1)
+x2 = f_x(1, mX2)
+x3 = f_x(2, mX3)
+x4 = f_x(3, mX4)
+
+onDay = not onlyDate or lDate == "" or str.format_time(time, "yyyy-MM-dd", tz) == lDate
+v(float p) => onDay ? p : na
+
+plot(v(lCall), "Call wall",  cCall,  lineW, plot.style_linebr)
+plot(v(lFlip), "Gamma flip", cFlip,  lineW, plot.style_linebr)
+plot(v(lPut),  "Put wall",   cPut,   lineW, plot.style_linebr)
+plot(v(x1), "Extra 1", cExtra, 1, plot.style_linebr)
+plot(v(x2), "Extra 2", cExtra, 1, plot.style_linebr)
+plot(v(x3), "Extra 3", cExtra, 1, plot.style_linebr)
+plot(v(x4), "Extra 4", cExtra, 1, plot.style_linebr)
+
+// lines to the right edge + price tags (redrawn on the last bar only)
+var array<line>  lns  = array.new<line>()
+var array<label> lbls = array.new<label>()
+if barstate.islast
+    for l in lns
+        line.delete(l)
+    for b in lbls
+        label.delete(b)
+    array.clear(lns)
+    array.clear(lbls)
+    if onDay
+        prices = array.from(lCall, lFlip, lPut, x1, x2, x3, x4)
+        names  = array.from("Call wall", "Gamma flip", "Put wall", "Level", "Level", "Level", "Level")
+        tips   = array.from("Call wall: largest call gamma. Often resistance / a magnet into expiration. Rallies tend to stall here in positive gamma; a clean break above in negative gamma can squeeze higher.",
+             "Gamma flip: above = positive gamma (dealers damp moves, mean reversion, fade the extremes); below = negative gamma (dealers chase moves, trends and breakouts).",
+             "Put wall: largest put gamma. Often support. Holds best in positive gamma; a break below in negative gamma can accelerate the drop.",
+             "Large open-interest strike: price often pauses or reacts here.", "Large open-interest strike: price often pauses or reacts here.",
+             "Large open-interest strike: price often pauses or reacts here.", "Large open-interest strike: price often pauses or reacts here.")
+        cols   = array.from(cCall, cFlip, cPut, cExtra, cExtra, cExtra, cExtra)
+        for i = 0 to 6
+            p = array.get(prices, i)
+            if not na(p)
+                c = array.get(cols, i)
+                if extendR
+                    array.push(lns, line.new(bar_index - 1, p, bar_index, p, extend = extend.right, color = c, width = i < 3 ? lineW : 1, style = line.style_dashed))
+                if showTags
+                    array.push(lbls, label.new(bar_index + 3, p, array.get(names, i) + " " + str.tostring(p, format.mintick),
+                         style = label.style_label_left, color = color.new(c, 10), textcolor = color.white, size = size.small, tooltip = array.get(tips, i)))
+
+// heatmap: one band per strike, from the first bar of the levels' date to the right edge
+var int dayStart = na          // time of the first bar of the levels' date (time-anchored: no bar-count limit)
+var bool prevOn = false
+if onDay and (na(dayStart) or not prevOn)
+    dayStart := time
+prevOn := onDay
+f_step(array<float> ks) =>
+    float st = na
+    if array.size(ks) > 1
+        srt = array.copy(ks)
+        array.sort(srt)
+        for i = 1 to array.size(srt) - 1
+            d = array.get(srt, i) - array.get(srt, i - 1)
+            if d > 0
+                st := na(st) ? d : math.min(st, d)
+    nz(st, syminfo.mintick * 40)
+f_alpha(float v, float mx) =>
+    mx > 0 ? math.round(100 - (100 - heatOpac) * math.min(math.abs(v) / mx, 1)) : 100
+var array<box> hb = array.new<box>()
+if barstate.islast
+    for b in hb
+        box.delete(b)
+    array.clear(hb)
+    useGex = heatMode == "Net GEX" and array.size(hK) > 0
+    useOi  = (heatMode == "Call vs put OI" or heatMode == "Total OI") and array.size(oK) > 0
+    if onDay and not na(dayStart) and (useGex or useOi)
+        ks = useGex ? hK : oK
+        half = f_step(ks) * heatHt / 2
+        float mx = 0.0
+        for i = 0 to array.size(ks) - 1
+            m = useGex ? math.abs(array.get(hG, i)) : heatMode == "Total OI" ? array.get(oC, i) + array.get(oP, i) : math.max(array.get(oC, i), array.get(oP, i))
+            mx := math.max(mx, m)
+        for i = 0 to array.size(ks) - 1
+            k = array.get(ks, i)
+            if useGex
+                v = array.get(hG, i)
+                c = color.new(v >= 0 ? cHeatPos : cHeatNeg, f_alpha(v, mx))
+                array.push(hb, box.new(dayStart, k + half, time, k - half, xloc = xloc.bar_time, border_color = color.new(color.black, 100), bgcolor = c, extend = extend.right,
+                     text = heatLbl ? (v >= 0 ? "+" : "") + str.tostring(v, "#") + "M" : "", text_size = size.tiny, text_color = chart.fg_color, text_halign = text.align_right))
+            else if heatMode == "Total OI"
+                t = array.get(oC, i) + array.get(oP, i)
+                array.push(hb, box.new(dayStart, k + half, time, k - half, xloc = xloc.bar_time, border_color = color.new(color.black, 100), bgcolor = color.new(cHeatTot, f_alpha(t, mx)), extend = extend.right,
+                     text = heatLbl ? str.tostring(t, "#,###") : "", text_size = size.tiny, text_color = chart.fg_color, text_halign = text.align_right))
+            else
+                cc = array.get(oC, i)
+                pp = array.get(oP, i)
+                array.push(hb, box.new(dayStart, k + half, time, k, xloc = xloc.bar_time, border_color = color.new(color.black, 100), bgcolor = color.new(cHeatPos, f_alpha(cc, mx)), extend = extend.right,
+                     text = heatLbl ? "C " + str.tostring(cc, "#,###") : "", text_size = size.tiny, text_color = chart.fg_color, text_halign = text.align_right))
+                array.push(hb, box.new(dayStart, k, time, k - half, xloc = xloc.bar_time, border_color = color.new(color.black, 100), bgcolor = color.new(cHeatNeg, f_alpha(pp, mx)), extend = extend.right,
+                     text = heatLbl ? "P " + str.tostring(pp, "#,###") : "", text_size = size.tiny, text_color = chart.fg_color, text_halign = text.align_right))
+
+// regime box
+var table reg = table.new(position.top_right, 1, 1)
+if showReg and barstate.islast
+    if onDay and not na(lFlip)
+        pos = close >= lFlip
+        table.cell(reg, 0, 0, (pos ? "Positive gamma" : "Negative gamma") + "\n" + (pos ? "above" : "below") + " flip " + str.tostring(lFlip, format.mintick) +
+             "\n" + (pos ? "Expect calmer, range-bound trade:\nwalls tend to hold, fade the extremes" : "Expect faster, trending moves:\nbreaks of walls can run"),
+             bgcolor = color.new(pos ? color.green : color.red, 70), text_color = chart.fg_color, text_size = size.small)
+    else
+        table.clear(reg, 0, 0)
+
+// how-to-read guide
+var table guide = table.new(position.bottom_right, 1, 1)
+if barstate.islast
+    if showGuide
+        table.cell(guide, 0, 0,
+             "HOW TO READ GEX\n" +
+             "Green  Call wall: resistance / magnet\n" +
+             "Red    Put wall: support\n" +
+             "Yellow Gamma flip: regime line\n" +
+             "Above flip: dealers damp moves -> range, fade extremes\n" +
+             "Below flip: dealers chase moves -> trends, breakouts\n" +
+             "Gray: other big strikes, pauses/reactions\n" +
+             "Levels are a daily map from options open interest,\nnot signals; best with your own entry rules.\n(hover a price tag for details; hide in settings)",
+             bgcolor = color.new(color.gray, 85), text_color = chart.fg_color, text_size = size.small, text_halign = text.align_left)
+    else
+        table.clear(guide, 0, 0)

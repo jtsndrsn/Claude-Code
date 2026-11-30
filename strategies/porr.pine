@@ -1,5 +1,10 @@
 //@version=6
-// Pre-Open Range Reversal  -  Version 3.5
+// Pre-Open Range Reversal  -  Version 3.6
+// v3.6: chart visuals only: planned-trade boxes for each side from the last minutes of the range
+//       (default 5), 10 bars wide and sliding right with price until the entry is reached; then a
+//       static position box from the fill bar that extends until TP or stop. Labelled Fade Long /
+//       Fade Short / BO Long / BO Short. GEX inputs: call wall / gamma flip / put wall (NQ prices)
+//       drawn as dashed lines for the date entered.
 // v3.5: fade take profit 400 (was 500) and with-trend take profit 800 (was 1000). All 44 months of
 //       1-second data: +$210.1k vs +$211.7k, max drawdown $16.3k vs $23.8k, 2021-23 +$21.3k vs +$4.8k
 //       (costs ~$18k in 2025-26). Owner decision 2026-11-27.
@@ -122,7 +127,20 @@ showRngLbl  = input.bool(true, "Show range size label", group = grpV)
 preOpenMin  = input.int(5, "Show developing range lines (minutes before range end)", minval = 0, maxval = 240, group = grpV, tooltip = "The high/low lines appear this many minutes before the range window ends and move with any new high or low until it closes. 0 = only after the range is final.")
 showOrders  = input.bool(true, "Show working orders (entry, TP, SL lines)", group = grpV, tooltip = "Dotted lines for resting entry orders (fade limits, flip limits, breakout stops) and, while in a trade, dashed take-profit and stop-loss lines (the stop line moves when breakeven triggers). Price tags sit at the right edge.")
 showPosBox  = input.bool(true, "Show position box (entry / target / stop)", group = grpV, tooltip = "Like TradingView's Long/Short Position tool: a target zone from the entry to the take profit and a stop zone from the entry to the stop. When breakeven triggers, the stop zone moves to the new stop and changes to the breakeven color.")
+showPlanBox = input.bool(true, "Show planned trades (Fade/BO Long/Short boxes)", group = grpV, tooltip = "From the last minutes of the range window (same minutes as the developing range lines), draws the trade each side would take: entry, target zone and stop zone, labelled Fade Long / Fade Short on normal days or BO Long / BO Short on breakout days. Until price reaches the entry the box slides right with the current bar; at the fill a static position box starts at the fill bar and extends until the take profit or stop is hit.")
+planBars    = input.int(10, "Planned box width (bars ahead of price)", minval = 1, group = grpV)
+boxTextSize = input.string("Normal", "Box label size", options = ["Small", "Normal", "Large"], group = grpV)
 showStats   = input.bool(true, "Show stats table", group = grpV)
+grpG = "GEX levels (enter each morning)"
+showGex   = input.bool(true, "Show GEX levels", group = grpG, tooltip = "Gamma exposure levels in NQ/MNQ prices from the bridge's 08:20 email or /status page (or gex.py). TradingView scripts cannot download options data, so type today's values here. Lines only show on the date entered, so yesterday's levels never linger.")
+gexDate   = input.string("2026-11-30", "GEX date (YYYY-MM-DD)", group = grpG)
+gexCall   = input.float(27170.25, "Call wall (NQ)", step = 0.25, group = grpG)
+gexFlip   = input.float(26915.5, "Gamma flip (NQ)", step = 0.25, group = grpG)
+gexPut    = input.float(26758.5, "Put wall (NQ)", step = 0.25, group = grpG)
+colGexCall = input.color(color.new(color.green, 30), "Call wall line", group = grpG)
+colGexFlip = input.color(color.new(color.yellow, 30), "Gamma flip line", group = grpG)
+colGexPut  = input.color(color.new(color.red, 30), "Put wall line", group = grpG)
+
 grpC = "Colors"
 colHigh    = input.color(color.new(color.red, 40),     "Range high line",          group = grpC)
 colLow     = input.color(color.new(color.green, 40),   "Range low line",           group = grpC)
@@ -503,6 +521,72 @@ plot(pxShortLmt, "Sell limit", colSellLmt, 1, plot.style_linebr, linestyle = plo
 plot(pxBoLong,   "Buy stop",   colBuyStp,  1, plot.style_linebr, linestyle = plot.linestyle_dotted)
 plot(pxBoShort,  "Sell stop",  colSellStp, 1, plot.style_linebr, linestyle = plot.linestyle_dotted)
 
+boxTxtSize = boxTextSize == "Small" ? size.small : boxTextSize == "Large" ? size.large : size.normal
+f_setupName(string id) =>
+    str.startswith(id, "BO") or str.startswith(id, "Flip") ? id : "Fade " + id
+
+// Planned trades: before and during the trade window, the trade each side would take (entry, target
+// zone, stop zone). Levels follow the developing range until 08:30. Until price reaches the entry the
+// box slides right with the current bar (planBars wide); when that side fills, the static position
+// box takes over at the fill bar; a setup that expires unfilled is removed.
+preBo    = rangeDone ? boDay : (useVixSwitch and not na(vixChg) and vixChg < -vixDrop)
+planWin  = showPlanBox and (showPre or (rangeDone and inTrade and not lastTradeBar)) and not (rangeDone and limitDay)
+longAvail  = preBo ? (allowLong and not boLongUsed and tradesToday < boMaxTrades)
+                   : (allowLong and not momSkipLong and not longUsed and not (skipBroken and lowBroken) and tradesToday < maxTrades)
+shortAvail = preBo ? (allowShort and not boShortUsed and tradesToday < boMaxTrades)
+                   : (allowShort and not shortUsed and not (skipBroken and highBroken) and tradesToday < maxTrades)
+f_plan(box tb, box sb, int startBar, bool show, bool filled, float entry, int tpT, int slT, int dir, string name) =>
+    box t = tb
+    box s = sb
+    int st = startBar
+    if show and not na(entry)
+        tpPx = entry + dir * tpT * tick
+        slPx = entry - dir * slT * tick
+        if na(t)
+            st := bar_index
+            t := box.new(bar_index, math.max(entry, tpPx), bar_index + planBars, math.min(entry, tpPx), border_color = color.new(colTpBox, 0), border_width = 2,
+                 border_style = line.style_dashed, bgcolor = colTpBox, text = name + " " + str.tostring(entry, format.mintick), text_size = boxTxtSize,
+                 text_color = chart.fg_color, text_halign = text.align_left, text_valign = dir > 0 ? text.align_bottom : text.align_top)
+            s := box.new(bar_index, math.max(entry, slPx), bar_index + planBars, math.min(entry, slPx), border_color = color.new(colSlBox, 0), border_width = 2,
+                 border_style = line.style_dashed, bgcolor = colSlBox)
+        else
+            // not filled yet: the box slides right with the current bar
+            r = bar_index + planBars
+            box.set_left(t, bar_index)
+            box.set_left(s, bar_index)
+            box.set_right(t, r)
+            box.set_top(t, math.max(entry, tpPx))
+            box.set_bottom(t, math.min(entry, tpPx))
+            box.set_right(s, r)
+            box.set_top(s, math.max(entry, slPx))
+            box.set_bottom(s, math.min(entry, slPx))
+            box.set_text(t, name + " " + str.tostring(entry, format.mintick))
+    else if not na(t)
+        // filled (the position box takes over at the fill bar) or the setup is gone: remove the planned box
+        box.delete(t)
+        box.delete(s)
+        t := na
+        s := na
+    [t, s, st]
+var box plTpL = na
+var box plSlL = na
+var int plStL = na
+var box plTpS = na
+var box plSlS = na
+var int plStS = na
+lEntry = preBo ? rangeHigh + boOffset * tick : rangeLow - entryDelay * tick
+sEntry = preBo ? rangeLow - boOffset * tick : rangeHigh + entryDelay * tick
+[nTL, nSL, nStL] = f_plan(plTpL, plSlL, plStL, planWin and longAvail and strategy.position_size <= 0, strategy.position_size > 0, lEntry,
+     preBo ? boTp : tpLongT, preBo ? boSl : slTicks, 1, preBo ? "BO Long" : "Fade Long")
+plTpL := nTL
+plSlL := nSL
+plStL := nStL
+[nTS, nSS, nStS] = f_plan(plTpS, plSlS, plStS, planWin and shortAvail and strategy.position_size >= 0, strategy.position_size < 0, sEntry,
+     preBo ? boTp : tpShortT, preBo ? boSl : slTicks, -1, preBo ? "BO Short" : "Fade Short")
+plTpS := nTS
+plSlS := nSS
+plStS := nStS
+
 // Position box: target zone (entry -> TP) and stop zone (entry -> current stop), from the entry bar
 // to the current bar. Boxes are redrawn in place, so a breakeven move never draws a slanted line.
 var box tpBox = na
@@ -518,15 +602,19 @@ if not na(tpBox) and (not inPos or curEntryBar != boxEntryBar)
 if showPosBox and inPos
     stopInProfit = (strategy.position_size > 0 and posSl > entryPx) or (strategy.position_size < 0 and posSl < entryPx)
     slCol = stopInProfit ? colBeBox : colSlBox
+    rightEdge = bar_index + 1          // static from the fill bar, extends until TP or stop is hit
     if na(tpBox)
         boxEntryBar := curEntryBar
-        tpBox := box.new(curEntryBar, math.max(entryPx, posTp), bar_index + 1, math.min(entryPx, posTp), border_color = color.new(colTpBox, 0), bgcolor = colTpBox)
-        slBox := box.new(curEntryBar, math.max(entryPx, posSl), bar_index + 1, math.min(entryPx, posSl), border_color = color.new(slCol, 0), bgcolor = slCol)
+        isLongPos = strategy.position_size > 0
+        tpBox := box.new(curEntryBar, math.max(entryPx, posTp), rightEdge, math.min(entryPx, posTp), border_color = color.new(colTpBox, 0), border_width = 2, bgcolor = colTpBox,
+             text = f_setupName(tradeId) + " " + str.tostring(entryPx, format.mintick), text_size = boxTxtSize, text_color = chart.fg_color,
+             text_halign = text.align_left, text_valign = isLongPos ? text.align_bottom : text.align_top)
+        slBox := box.new(curEntryBar, math.max(entryPx, posSl), rightEdge, math.min(entryPx, posSl), border_color = color.new(slCol, 0), border_width = 2, bgcolor = slCol)
     else
-        box.set_right(tpBox, bar_index + 1)
+        box.set_right(tpBox, rightEdge)
         box.set_top(tpBox, math.max(entryPx, posTp))
         box.set_bottom(tpBox, math.min(entryPx, posTp))
-        box.set_right(slBox, bar_index + 1)
+        box.set_right(slBox, rightEdge)
         box.set_top(slBox, math.max(entryPx, posSl))
         box.set_bottom(slBox, math.min(entryPx, posSl))
         box.set_bgcolor(slBox, slCol)
@@ -559,6 +647,18 @@ lbBoS   := f_tag(lbBoS,   pxBoShort,  "Sell stop",  color.new(colSellStp, 0))
 lbTp    := f_tag(lbTp,    pxTp,       "TP",         color.new(colTpBox, 0))
 lbSl    := f_tag(lbSl,    pxSl,       "SL",         color.new(colSlBox, 0))
 plot(showTrend ? htfEma : na, "Trend EMA", trendUp ? color.teal : color.orange, 2)
+
+// GEX levels for the date entered (whole session of that date, Central time)
+gexToday = showGex and str.format_time(time, "yyyy-MM-dd", tz) == gexDate
+plot(gexToday and gexCall > 0 ? gexCall : na, "GEX call wall", colGexCall, 2, plot.style_linebr, linestyle = plot.linestyle_dashed)
+plot(gexToday and gexFlip > 0 ? gexFlip : na, "GEX gamma flip", colGexFlip, 2, plot.style_linebr, linestyle = plot.linestyle_dashed)
+plot(gexToday and gexPut > 0 ? gexPut : na, "GEX put wall", colGexPut, 2, plot.style_linebr, linestyle = plot.linestyle_dashed)
+var label lbGexC = na
+var label lbGexF = na
+var label lbGexP = na
+lbGexC := f_tag(lbGexC, gexToday and gexCall > 0 ? gexCall : na, "Call wall", color.new(colGexCall, 0))
+lbGexF := f_tag(lbGexF, gexToday and gexFlip > 0 ? gexFlip : na, "Gamma flip", color.new(colGexFlip, 0))
+lbGexP := f_tag(lbGexP, gexToday and gexPut > 0 ? gexPut : na, "Put wall", color.new(colGexPut, 0))
 
 // ---------- End of day ----------
 // Retire the day's levels when the trade window closes, so a day with no range bars

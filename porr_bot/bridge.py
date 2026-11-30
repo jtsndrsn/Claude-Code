@@ -76,6 +76,11 @@ class Bridge:
         self.events: deque = deque(maxlen=300)              # (time, text) for the status page
         self.mode = "Webull paper"
         self.symbol = ""
+        self.gex_job = None                                 # optional callable -> levels dict (gex.py), run once each morning
+        self.gex_for = None
+        self.gex_last: dict | None = None
+        self.gex_log: str | None = None
+        self.gex_dir: str | None = None                      # per-strike JSON files, one per day and ticker
 
     def _ev(self, text: str) -> None:
         self.events.append((self.now(), text))
@@ -277,12 +282,17 @@ class Bridge:
                 self._flatten_all("trade window end")
                 self.eod_done_for = now.date()
                 self.save()
-        # morning checks (weekdays): "I'm up" at 08:20, and a warning if no alerts have arrived by 08:40
+        # morning checks (weekdays): GEX levels at 08:05, "I'm up" at 08:20, a warning if no alerts by 08:40
         if now.weekday() < 5:
+            if self.gex_job and self.gex_for != now.date() and time(8, 5) <= now.time() < self.trade_end:
+                self.gex_for = now.date()
+                threading.Thread(target=self._run_gex, daemon=True).start()
             if now.time() >= time(8, 20) and self.heartbeat_for != now.date() and now.time() < self.trade_end:
                 self.heartbeat_for = now.date()
+                g = self.gex_last if self.gex_last and self.gex_last.get("date") == now.date().isoformat() else None
                 self.notify("PORR bridge: up and waiting", f"{now:%Y-%m-%d %H:%M} CT - connected, "
-                            f"position: {self.pos.tag if self.pos else 'none'}, working orders: {list(self.working) or 'none'}.")
+                            f"position: {self.pos.tag if self.pos else 'none'}, working orders: {list(self.working) or 'none'}."
+                            + (f"\n\n{g['text']}" if g else ""))
             start = now.replace(hour=8, minute=0, second=0, microsecond=0)
             if now.time() >= time(8, 40) and now.time() < self.trade_end and self.silence_warned_for != now.date() \
                     and (self.last_alert is None or self.last_alert < start):
@@ -290,6 +300,39 @@ class Bridge:
                 self.notify("PORR bridge: NO ALERTS from TradingView",
                             "No TradingView alert has arrived since 08:00 CT. Check that the TradingView alert is active "
                             "and the chart is open/connected. The bridge will still flatten at the window end.")
+
+
+def _run_gex_impl(b: "Bridge") -> None:
+    """Runs the GEX job (one result, or a list: first = the NQ/QQQ one shown in the email and status page)."""
+    try:
+        import gex
+        out = b.gex_job()
+        results = out if isinstance(out, list) else [out]
+        texts = []
+        for i, res in enumerate(results):
+            und = res.get("underlying", "QQQ")
+            if res.get("error"):
+                texts.append(f"GEX {und}: failed - {res['error'][:120]}")
+                continue
+            res["text"] = gex.summary(res, und)
+            if b.gex_log:
+                gex.append_log(b.gex_log, res, und)
+            if b.gex_dir:
+                gex.save_profile(b.gex_dir, res, und)
+            texts.append(res["text"])
+        main = next((r for r in results if not r.get("error")), None)
+        if main:
+            main["text"] = "\n".join(texts)
+            b.gex_last = main
+        for t in texts:
+            b._ev(t.split("\n")[0])
+            log.info(t)
+    except Exception as e:                                   # never let the GEX job disturb trading
+        log.exception("GEX job failed")
+        b._ev(f"GEX levels failed: {str(e)[:160]}")
+
+
+Bridge._run_gex = _run_gex_impl
 
 
 def status_html(b: Bridge, tick_value: float = 0.5, comm_per_side: float = 0.74) -> str:
@@ -329,6 +372,8 @@ def status_html(b: Bridge, tick_value: float = 0.5, comm_per_side: float = 0.74)
     ev = "".join(f"<li><span class='muted'>{t:%H:%M:%S}</span> {e(x)}</li>" for t, x in reversed(events[-60:])) \
         or "<li class='muted'>Nothing yet today</li>"
     last = f"{b.last_alert:%H:%M:%S}" if b.last_alert and b.last_alert.date() == now.date() else "none today"
+    g = b.gex_last if b.gex_last and b.gex_last.get("date") == now.date().isoformat() else None
+    gexblk = (f"<h2>Gamma exposure (GEX)</h2><p>{e(g['text']).replace(chr(10), '<br>')}</p>" if g else "")
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="refresh" content="15">
 <title>PORR Bridge Status</title><style>
@@ -344,11 +389,34 @@ th{{font-weight:600;font-size:13px;color:var(--mute)}} .muted{{color:var(--mute)
 <h1>PORR bridge</h1>
 <p class="muted">{e(b.mode)}{(" &middot; " + e(b.symbol)) if b.symbol else ""} &middot; {now:%a %b %d, %H:%M:%S} CT &middot; last alert: {last} &middot; refreshes every 15 s</p>
 <h2>P&amp;L (net of commission)</h2>{pnl}
-<h2>Position</h2>{pos}
+{gexblk}<h2>Position</h2>{pos}
 <h2>Working orders</h2>{orders}
 <h2>Today's trades</h2>{trades}
 <h2>Today's activity</h2><ul>{ev}</ul>
 </body></html>"""
+
+
+def gex_files_response(b: Bridge, path: str, query: str) -> tuple[str, bytes | None]:
+    """/gex: list of saved GEX files (log CSV + per-strike JSON per day); /gex/<name>: download one."""
+    import re
+    files = {}
+    if b.gex_log and os.path.exists(b.gex_log):
+        files[os.path.basename(b.gex_log)] = b.gex_log
+    if b.gex_dir and os.path.isdir(b.gex_dir):
+        for n in sorted(os.listdir(b.gex_dir), reverse=True):
+            if n.endswith(".json"):
+                files[n] = os.path.join(b.gex_dir, n)
+    name = path[len("/gex/"):] if path.startswith("/gex/") else ""
+    if name:
+        if not re.fullmatch(r"[A-Za-z0-9_.\-]+", name) or name not in files:
+            return "text/plain", None
+        with open(files[name], "rb") as fh:
+            return ("text/csv" if name.endswith(".csv") else "application/json"), fh.read()
+    q = ("?" + query) if query else ""
+    items = "".join(f'<li><a href="/gex/{html.escape(n)}{html.escape(q)}">{html.escape(n)}</a></li>' for n in files) \
+        or "<li>Nothing saved yet</li>"
+    return "text/html; charset=utf-8", (f"<!doctype html><meta charset='utf-8'><title>GEX history</title>"
+                                       f"<body style='font:15px system-ui;padding:16px'><h1>GEX history</h1><ul>{items}</ul></body>").encode()
 
 
 def make_handler(bridge: Bridge):
@@ -375,6 +443,15 @@ def make_handler(bridge: Bridge):
                 self.send_response(200); self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Cache-Control", "no-store"); self.end_headers()
                 self.wfile.write(body); return
+            if u.path.rstrip("/") == "/gex" or u.path.startswith("/gex/"):
+                key = os.environ.get("STATUS_KEY")
+                if key and parse_qs(u.query).get("key", [""])[0] != key:
+                    self.send_response(403); self.send_header("Content-Type", "text/plain"); self.end_headers()
+                    self.wfile.write(b"forbidden"); return
+                ctype, body = gex_files_response(bridge, u.path, u.query)
+                self.send_response(200 if body is not None else 404)
+                self.send_header("Content-Type", ctype); self.end_headers()
+                self.wfile.write(body if body is not None else b"not found"); return
             p = bridge.pos                                  # "/": health check (JSON)
             body = json.dumps({"ok": True, "position": None if p is None else {"tag": p.tag, "dir": p.dir, "entry": p.entry},
                                "working": list(bridge.working)})
@@ -427,6 +504,26 @@ def main() -> None:
     bridge = Bridge(broker, pw, cfg.tick, max_qty, trade_log, br.get("tz", "America/Chicago"), cfg.trade_end,
                     state_path=os.path.join(data_dir, "bridge_state.json"), notify=notify)
     bridge.mode = ("Webull paper" if sandbox else "LIVE ACCOUNT")
+    if str(os.environ.get("GEX_ENABLED", "")).lower() in ("1", "true", "yes"):
+        import gex
+        gk = os.environ.get("WEBULL_DATA_APP_KEY") or k
+        gs = os.environ.get("WEBULL_DATA_APP_SECRET") or s
+        gh = os.environ.get("WEBULL_DATA_HOST") or ("api.sandbox.webull.com" if sandbox else "api.webull.com")
+        tickers = [t.strip().upper() for t in os.environ.get("GEX_TICKERS", os.environ.get("GEX_UNDERLYING", "QQQ")).split(",") if t.strip()]
+        def gex_job():
+            out = []
+            for t in tickers:                                # QQQ levels are also converted to the traded NQ contract
+                try:
+                    res = gex.run_webull(t, symbol if t == "QQQ" else None, key=gk, secret=gs, host=gh)
+                    res["underlying"] = t
+                except Exception as e:
+                    log.exception("GEX %s failed", t)
+                    res = {"underlying": t, "error": str(e)}
+                out.append(res)
+            return out
+        bridge.gex_job = gex_job
+        bridge.gex_log = os.path.join(data_dir, "gex_log.csv")
+        bridge.gex_dir = os.path.join(data_dir, "gex")
     bridge.symbol = symbol
     bridge.restore()
     port = a.port or int(os.environ.get("PORT", br.get("port", 80)))

@@ -6,6 +6,7 @@ Usage (PowerShell):
 Tries the production host and the test (sandbox) host and reports, for each:
   - can it log in and list accounts (and which accounts: paper / futures / ...)
   - can it read MNQ futures market data (snapshot + 1-minute bars)
+  - can it read QQQ options data (contracts + snapshot with open interest / gamma), needed for gex.py
 """
 import logging
 import os
@@ -59,4 +60,17 @@ for host in ("api.webull.com", "api.sandbox.webull.com"):
         print("  MNQ 1-min bars:", f"OK ({len(r.json()[0]['result'])} bars)" if r.status_code == 200 else f"HTTP {r.status_code} {r.text[:120]}")
     except Exception as e:
         print("  MNQ market data: FAILED -", short(e))
+    # 3) options data for the GEX levels (gex.py)
+    try:
+        dc = DataClient(api)
+        r = dc.instrument.get_option_contracts(underlying_symbols="QQQ", page_size=2)
+        rows = r.json() if r.status_code == 200 else []
+        rows = rows if isinstance(rows, list) else rows.get("data", [])
+        print("  QQQ option contracts:", f"OK ({len(rows)} rows)" if r.status_code == 200 else f"HTTP {r.status_code} {r.text[:120]}")
+        if rows:
+            r = dc.option_market_data.get_option_snapshot(rows[0]["symbol"], "US_OPTION")
+            ok = r.status_code == 200 and r.json()
+            print("  QQQ option snapshot:", f"OK (open_interest {ok[0].get('open_interest')}, gamma {ok[0].get('gamma')})" if ok else f"HTTP {r.status_code} {r.text[:120]}")
+    except Exception as e:
+        print("  QQQ options data: FAILED -", short(e))
 print("\nDone. Paste this output (it contains no key or secret) back to Claude.")

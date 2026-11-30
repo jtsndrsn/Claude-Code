@@ -4,7 +4,7 @@ Secrets (API keys, passphrase, Gmail App Password) are stored ONLY in Render's e
 never in this repo or in chat.
 
 ## Overview
-TradingView (PORR v3.4 strategy alerts) -> webhook -> bridge on Render -> Webull PAPER account (MNQ futures).
+TradingView (PORR v3.6 strategy alerts) -> webhook -> bridge on Render -> Webull PAPER account (MNQ futures).
 No PC or Claude session needs to be running.
 
 ## Render (bridge host)
@@ -24,6 +24,16 @@ No PC or Claude session needs to be running.
     the old `ERJU7...` ID is invalid). Webull can change it; to check, in the Render Shell (already in porr_bot):
     `WB_KEY=$WEBULL_PAPER_APP_KEY WB_SECRET=$WEBULL_PAPER_APP_SECRET python wb_check.py`
   - optional STATUS_KEY: protects the /status page (open `/status?key=...`)
+  - optional GEX levels (gamma exposure, `gex.py`): GEX_ENABLED=true runs it once each weekday at 08:05 CT and
+    adds the call wall / put wall / gamma flip (QQQ and NQ prices) to the 08:20 email, the /status page and
+    `/var/data/gex_log.csv`. Needs a Webull key with US options market data: check first with wb_check.py
+    ("QQQ option contracts / snapshot" lines). Optional: WEBULL_DATA_APP_KEY / WEBULL_DATA_APP_SECRET (if the
+    market-data key differs from the trading key), WEBULL_DATA_HOST (default: same host as trading),
+    GEX_TICKERS (comma list, default QQQ; QQQ levels are also converted to NQ prices, e.g. QQQ,NVDA,TSLA,AAPL).
+    A failure only logs "GEX levels failed" (per ticker) and never affects trading.
+    History: one row per ticker per day in `/var/data/gex_log.csv`, and the full per-strike profile (call/put
+    GEX and open interest for every strike) in `/var/data/gex/<date>_<TICKER>.json`. Download page:
+    `/gex?key=<STATUS_KEY>` (same key as the status page).
   - PORR_SYMBOL=MNQZ6 (roll each quarter: H/M/U/Z), PORR_MAX_CONTRACTS=1
   - secrets: WEBULL_PAPER_APP_KEY, WEBULL_PAPER_APP_SECRET, BRIDGE_PASSPHRASE
   - email: EMAIL_TO, EMAIL_FROM (the user's Gmail), SMTP_PASSWORD (Gmail App Password, 16 letters, no spaces)
@@ -31,7 +41,7 @@ No PC or Claude session needs to be running.
 
 ## TradingView
 - Chart: MNQ, 1-minute timeframe (not 1 second)
-- Script: strategies/porr.pine v3.4. Inputs "Webhook bridge": Send order alerts ON, passphrase = BRIDGE_PASSPHRASE
+- Script: strategies/porr.pine v3.6. Inputs "Webhook bridge": Send order alerts ON, passphrase = BRIDGE_PASSPHRASE
 - Properties: On realtime bar tick ON
 - One alert: Condition PORR, "alert() function calls only", Webhook URL above, open-ended
 - Re-create the alert after any script or input change
