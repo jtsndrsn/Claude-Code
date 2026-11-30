@@ -9,16 +9,19 @@
 // Levels must be in THIS chart's price (e.g. NQ prices on an NQ/MNQ chart, QQQ prices on QQQ).
 // Regime: price above the gamma flip = positive gamma (dealers dampen moves, mean reversion);
 //         below = negative gamma (dealers chase moves, trends and breakouts).
+// How it is used: call wall = likely resistance / magnet, put wall = likely support; in positive gamma
+// the walls tend to hold (fade moves into them), in negative gamma breaks of the walls can run.
+// These are tendencies from option positioning (assumes dealers long calls / short puts), not signals.
 indicator("GEX Levels", shorttitle = "GEX", overlay = true, max_labels_count = 50, max_lines_count = 50)
 
 grpS = "Source"
 src       = input.string("Paste", "Source", options = ["Paste", "Manual"], group = grpS)
-pasteTxt  = input.text_area("date=2026-11-30, call=27170.25, flip=26915.5, put=26758.5", "Paste levels here", group = grpS)
+pasteTxt  = input.text_area("date=2026-11-30, call=27170.25, flip=26915.5, put=26758.5", "Paste levels here", group = grpS, tooltip = "One line: date=YYYY-MM-DD, call=..., flip=..., put=..., extra=a|b|c (numbers without commas). Ask Claude for 'GEX line for <ticker>' or copy it from the PORR bridge email / gex.py.")
 grpM = "Manual levels"
 mDate  = input.string("", "Date (YYYY-MM-DD, blank = any day)", group = grpM)
-mCall  = input.float(0, "Call wall", step = 0.01, group = grpM)
-mFlip  = input.float(0, "Gamma flip", step = 0.01, group = grpM)
-mPut   = input.float(0, "Put wall", step = 0.01, group = grpM)
+mCall  = input.float(0, "Call wall", step = 0.01, group = grpM, tooltip = "Strike with the most call gamma. Dealers who are short these calls sell as price rises toward it, so it often acts as RESISTANCE, or a magnet price is pulled to into expiration.")
+mFlip  = input.float(0, "Gamma flip", step = 0.01, group = grpM, tooltip = "Price where dealers' total gamma changes sign. ABOVE it they buy dips and sell rips (calmer, range-bound). BELOW it they sell into drops and buy into rallies (faster, trending moves).")
+mPut   = input.float(0, "Put wall", step = 0.01, group = grpM, tooltip = "Strike with the most put gamma. It often acts as SUPPORT in positive gamma; in negative gamma a break below it can speed up the selling.")
 mX1    = input.float(0, "Extra level 1", step = 0.01, group = grpM)
 mX2    = input.float(0, "Extra level 2", step = 0.01, group = grpM)
 mX3    = input.float(0, "Extra level 3", step = 0.01, group = grpM)
@@ -28,7 +31,8 @@ onlyDate  = input.bool(true, "Only show on the levels' date", group = grpD, tool
 tz        = input.string("America/Chicago", "Time zone for the date", group = grpD)
 extendR   = input.bool(true, "Extend lines to the right edge", group = grpD)
 showTags  = input.bool(true, "Price tags", group = grpD)
-showReg   = input.bool(true, "Show regime box (above/below the flip)", group = grpD)
+showReg   = input.bool(true, "Show regime box (above/below the flip)", group = grpD, tooltip = "Top right: whether price is above the gamma flip (positive gamma: moves tend to be damped and revert) or below it (negative gamma: moves tend to extend), with what that usually means for trading.")
+showGuide = input.bool(true, "Show 'how to read' guide", group = grpD, tooltip = "A short guide in the bottom-right corner explaining each line. Turn off once you know it.")
 lineW     = input.int(2, "Line width", minval = 1, maxval = 4, group = grpD)
 grpC = "Colors"
 cCall  = input.color(color.new(color.green, 20), "Call wall", group = grpC)
@@ -103,6 +107,11 @@ if barstate.islast
     if onDay
         prices = array.from(lCall, lFlip, lPut, x1, x2, x3, x4)
         names  = array.from("Call wall", "Gamma flip", "Put wall", "Level", "Level", "Level", "Level")
+        tips   = array.from("Call wall: largest call gamma. Often resistance / a magnet into expiration. Rallies tend to stall here in positive gamma; a clean break above in negative gamma can squeeze higher.",
+             "Gamma flip: above = positive gamma (dealers damp moves, mean reversion, fade the extremes); below = negative gamma (dealers chase moves, trends and breakouts).",
+             "Put wall: largest put gamma. Often support. Holds best in positive gamma; a break below in negative gamma can accelerate the drop.",
+             "Large open-interest strike: price often pauses or reacts here.", "Large open-interest strike: price often pauses or reacts here.",
+             "Large open-interest strike: price often pauses or reacts here.", "Large open-interest strike: price often pauses or reacts here.")
         cols   = array.from(cCall, cFlip, cPut, cExtra, cExtra, cExtra, cExtra)
         for i = 0 to 6
             p = array.get(prices, i)
@@ -112,14 +121,32 @@ if barstate.islast
                     array.push(lns, line.new(bar_index - 1, p, bar_index, p, extend = extend.right, color = c, width = i < 3 ? lineW : 1, style = line.style_dashed))
                 if showTags
                     array.push(lbls, label.new(bar_index + 3, p, array.get(names, i) + " " + str.tostring(p, format.mintick),
-                         style = label.style_label_left, color = color.new(c, 10), textcolor = color.white, size = size.small))
+                         style = label.style_label_left, color = color.new(c, 10), textcolor = color.white, size = size.small, tooltip = array.get(tips, i)))
 
 // regime box
 var table reg = table.new(position.top_right, 1, 1)
 if showReg and barstate.islast
     if onDay and not na(lFlip)
         pos = close >= lFlip
-        table.cell(reg, 0, 0, (pos ? "Positive gamma" : "Negative gamma") + "\n" + (pos ? "above" : "below") + " flip " + str.tostring(lFlip, format.mintick),
+        table.cell(reg, 0, 0, (pos ? "Positive gamma" : "Negative gamma") + "\n" + (pos ? "above" : "below") + " flip " + str.tostring(lFlip, format.mintick) +
+             "\n" + (pos ? "Expect calmer, range-bound trade:\nwalls tend to hold, fade the extremes" : "Expect faster, trending moves:\nbreaks of walls can run"),
              bgcolor = color.new(pos ? color.green : color.red, 70), text_color = chart.fg_color, text_size = size.small)
     else
         table.clear(reg, 0, 0)
+
+// how-to-read guide
+var table guide = table.new(position.bottom_right, 1, 1)
+if barstate.islast
+    if showGuide
+        table.cell(guide, 0, 0,
+             "HOW TO READ GEX\n" +
+             "Green  Call wall: resistance / magnet\n" +
+             "Red    Put wall: support\n" +
+             "Yellow Gamma flip: regime line\n" +
+             "Above flip: dealers damp moves -> range, fade extremes\n" +
+             "Below flip: dealers chase moves -> trends, breakouts\n" +
+             "Gray: other big strikes, pauses/reactions\n" +
+             "Levels are a daily map from options open interest,\nnot signals; best with your own entry rules.\n(hover a price tag for details; hide in settings)",
+             bgcolor = color.new(color.gray, 85), text_color = chart.fg_color, text_size = size.small, text_halign = text.align_left)
+    else
+        table.clear(guide, 0, 0)
