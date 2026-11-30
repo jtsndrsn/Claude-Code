@@ -16,7 +16,7 @@ Option levels are converted to NQ prices with the ratio NQ / underlying at the t
 
 Usage
   python gex.py --from-json chain.json --spot 600.12 --nq 26850 [--log gex_log.csv]
-  python gex.py --webull --underlying QQQ [--days 35 --band 0.08] [--log /var/data/gex_log.csv]
+  python gex.py --webull --underlying QQQ [--days 21 --band 0.06] [--log /var/data/gex_log.csv]
      (Webull market-data access: WB_KEY / WB_SECRET env vars, optional WB_HOST and WB_FUTURES=MNQZ6
       for the NQ conversion; check access first with wb_check.py)
 chain.json: list of {"symbol", "type": "CALL"|"PUT", "strike", "expiry": "YYYY-MM-DD",
@@ -123,9 +123,22 @@ def levels(options: list[dict], spot: float, nq: float | None = None, today: dat
 
 
 # ---------------------------------------------------------------------------- Webull fetch
-def fetch_webull_chain(underlying: str = "QQQ", days: int = 35, band: float = 0.08,
+def _with_retry(call, tries: int = 7, first_wait: float = 3.0):
+    """Webull answers HTTP 429 TOO_MANY_REQUESTS when requests come too fast: wait and retry (3, 6, 12, 24, 30 s...)."""
+    wait = first_wait
+    for i in range(tries):
+        try:
+            return call()
+        except Exception as e:
+            if "TOO_MANY_REQUESTS" not in str(e) and "429" not in str(e) or i == tries - 1:
+                raise
+            time.sleep(wait)
+            wait = min(wait * 2, 30.0)
+
+
+def fetch_webull_chain(underlying: str = "QQQ", days: int = 21, band: float = 0.06,
                        key: str | None = None, secret: str | None = None, host: str | None = None,
-                       pause: float = 0.25) -> tuple[list[dict], float]:
+                       pause: float = 1.1) -> tuple[list[dict], float]:
     """Option chain (expiries within `days`, strikes within +/- band of spot) with OI, IV and gamma.
     Needs a Webull key with US stock/option market-data access (verify with wb_check.py)."""
     from webull.core.client import ApiClient
@@ -137,7 +150,7 @@ def fetch_webull_chain(underlying: str = "QQQ", days: int = 35, band: float = 0.
     snap = None
     for cat in (("US_ETF", "US_STOCK") if underlying in ("QQQ", "SPY", "IWM", "DIA") else ("US_STOCK", "US_ETF")):
         try:
-            snap = dc.market_data.get_snapshot(underlying, cat).json()
+            snap = _with_retry(lambda: dc.market_data.get_snapshot(underlying, cat).json())
             if snap:
                 break
         except Exception:
@@ -154,9 +167,10 @@ def fetch_webull_chain(underlying: str = "QQQ", days: int = 35, band: float = 0.
     contracts, last = [], None
     while True:
         # end_date is an UPPER bound on expiry (checked against Webull 2026-11-30)
-        r = dc.instrument.get_option_contracts(underlying_symbols=underlying, end_date=(today + timedelta(days=days)).isoformat(),
-                                               strike_price_gte=f"{spot*(1-band):.0f}", strike_price_lte=f"{spot*(1+band):.0f}",
-                                               page_size=1000, last_instrument_id=last).json()
+        r = _with_retry(lambda: dc.instrument.get_option_contracts(
+            underlying_symbols=underlying, end_date=(today + timedelta(days=days)).isoformat(),
+            strike_price_gte=f"{spot*(1-band):.0f}", strike_price_lte=f"{spot*(1+band):.0f}",
+            page_size=1000, last_instrument_id=last).json())
         page = r if isinstance(r, list) else r.get("data", [])
         contracts += [c for c in page if (date.fromisoformat(c["expiration_date"]) - today).days <= days]
         if len(page) < 1000:
@@ -166,7 +180,8 @@ def fetch_webull_chain(underlying: str = "QQQ", days: int = 35, band: float = 0.
     out = []
     syms = list(meta)
     for i in range(0, len(syms), 20):
-        rows = dc.option_market_data.get_option_snapshot(",".join(syms[i:i + 20]), "US_OPTION").json()
+        batch = ",".join(syms[i:i + 20])
+        rows = _with_retry(lambda: dc.option_market_data.get_option_snapshot(batch, "US_OPTION").json())
         for s in (rows if isinstance(rows, list) else rows.get("data", [])):
             c = meta.get(s["symbol"])
             if not c:
@@ -185,11 +200,11 @@ def fetch_webull_futures_price(symbol: str, key: str | None = None, secret: str 
     api = ApiClient(key or os.environ["WB_KEY"], secret or os.environ["WB_SECRET"], "us")
     if host or os.environ.get("WB_HOST"):
         api.add_endpoint("us", host or os.environ["WB_HOST"])
-    r = DataClient(api).futures_market_data.get_futures_snapshot(symbol, "US_FUTURES").json()
+    r = _with_retry(lambda: DataClient(api).futures_market_data.get_futures_snapshot(symbol, "US_FUTURES").json())
     return float((r[0] if isinstance(r, list) else r)["price"])
 
 
-def run_webull(underlying: str = "QQQ", futures_symbol: str | None = None, days: int = 35, band: float = 0.08,
+def run_webull(underlying: str = "QQQ", futures_symbol: str | None = None, days: int = 21, band: float = 0.06,
                key: str | None = None, secret: str | None = None, host: str | None = None) -> dict:
     """Fetch the chain (and the futures price for the NQ conversion) and return the levels."""
     chain, spot = fetch_webull_chain(underlying, days, band, key, secret, host)
@@ -277,7 +292,7 @@ def main(argv=None):
     ap.add_argument("--from-json"); ap.add_argument("--webull", action="store_true")
     ap.add_argument("--underlying", default="QQQ"); ap.add_argument("--spot", type=float)
     ap.add_argument("--nq", type=float, help="current NQ/MNQ price, to convert levels")
-    ap.add_argument("--days", type=int, default=35); ap.add_argument("--band", type=float, default=0.08)
+    ap.add_argument("--days", type=int, default=21); ap.add_argument("--band", type=float, default=0.06)
     ap.add_argument("--date", help="valuation date YYYY-MM-DD (default today CT)")
     ap.add_argument("--log", help="append the result to this CSV")
     a = ap.parse_args(argv)
