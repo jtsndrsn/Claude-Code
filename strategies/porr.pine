@@ -1,5 +1,10 @@
 //@version=6
-// Pre-Open Range Reversal  -  Version 3.7
+// Pre-Open Range Reversal  -  Version 3.8
+// v3.8: the gamma-flip rule for VIX-drop days can be decided by the bridge (default): the script sends its
+//       breakout orders with the matching fade order and the 08:30 price attached; the bridge compares
+//       that price with its own 07:00 gamma flip and places breakouts (below) or the fades (above), and
+//       handles the fade's breakeven itself. No daily input or alert re-creation needed. Stats table
+//       off by default.
 // v3.7: breakout days need the VIX drop AND price below today's GEX gamma flip (from the GEX inputs);
 //       a VIX-drop day with price above the flip trades the normal fades. With no GEX flip entered for
 //       today the VIX rule works as before. Untested on history (no GEX history yet). Owner decision 2026-12-01.
@@ -98,7 +103,8 @@ boUseBE      = input.bool(true, "Breakout breakeven stop", group = grpB)
 boBeTrig     = input.int(200, "Breakout BE trigger (ticks)", minval = 1, group = grpB)
 boBeOff      = input.int(100, "Breakout BE offset (ticks)", group = grpB)
 boMaxTrades  = input.int(2, "Breakout max trades per day", minval = 1, maxval = 2, group = grpB, tooltip = "One per side: after the first breakout trade ends, the other side can still trigger.")
-boNeedNegGamma = input.bool(true, "Breakouts only below the GEX gamma flip", group = grpB, tooltip = "On a VIX-drop day, trade breakouts only if price at the end of the range (08:30) is BELOW today's gamma flip from the 'GEX levels' inputs (negative gamma: dealers chase moves, so breakouts can run). Above the flip (positive gamma: moves tend to be damped) the day trades the normal fades instead. If no flip is entered for today's date, the VIX rule works as before. Not backtested yet: there is no GEX history.")
+flipRule = input.string("Bridge (automatic)", "Gamma-flip rule for breakout days", options = ["Bridge (automatic)", "Script GEX inputs", "Off"], group = grpB, tooltip = "VIX-drop days trade breakouts only when price at 08:30 is BELOW the day's gamma flip (negative gamma, moves extend); above it they trade the normal fades.\nBridge (automatic): the bridge uses its own 07:00 GEX levels and decides; nothing to type each morning (alerts carry both plans). The chart and the Strategy Tester still show breakouts on every VIX-drop day.\nScript GEX inputs: uses the 'GEX levels' inputs below; the alert must be re-created after entering them.\nOff: plain VIX rule.\nWith no flip available for the day, the plain VIX rule applies. Not backtested yet: no GEX history.")
+boNeedNegGamma = flipRule == "Script GEX inputs"
 
 grpL = "Limit-move guard"
 useLimitGuard = input.bool(true, "Skip the day when price is near the overnight price limit", group = grpL, tooltip = "CME caps equity-index futures at a 7% move from the previous settlement outside regular hours and lifts the cap at the 08:30 CT open. If the range high or low is within the buffer of that limit, the range line is the limit itself, not a real level, and price can jump straight through it at the open. No trades are taken that day. Never triggered in the Nov 2021 - Nov 2026 backtest (largest overnight move -6.0% on 2025-04-07).")
@@ -134,7 +140,7 @@ showPosBox  = input.bool(true, "Show position box (entry / target / stop)", grou
 showPlanBox = input.bool(true, "Show planned trades (Fade/BO Long/Short boxes)", group = grpV, tooltip = "From the last minutes of the range window (same minutes as the developing range lines), draws the trade each side would take: entry, target zone and stop zone, labelled Fade Long / Fade Short on normal days or BO Long / BO Short on breakout days. Until price reaches the entry the box slides right with the current bar; at the fill a static position box starts at the fill bar and extends until the take profit or stop is hit.")
 planBars    = input.int(10, "Planned box width (bars ahead of price)", minval = 1, group = grpV)
 boxTextSize = input.string("Normal", "Box label size", options = ["Small", "Normal", "Large"], group = grpV)
-showStats   = input.bool(true, "Show stats table", group = grpV)
+showStats   = input.bool(false, "Show stats table", group = grpV)
 grpG = "GEX levels (enter each morning)"
 showGex   = input.bool(true, "Show GEX levels", group = grpG, tooltip = "Gamma exposure levels in NQ/MNQ prices from the bridge's 08:20 email or /status page (or gex.py). TradingView scripts cannot download options data, so type today's values here. Lines only show on the date entered, so yesterday's levels never linger.")
 gexDate   = input.string("2026-11-30", "GEX date (YYYY-MM-DD)", group = grpG)
@@ -213,6 +219,7 @@ var float rangeHigh = na
 var float rangeLow  = na
 var bool  rangeDone = false
 var bool  limitDay  = false
+var float rangeClose = na      // last price of the range window (08:30), sent to the bridge on VIX-drop days
 var int   tradesToday = 0
 var bool  longUsed  = false
 var bool  shortUsed = false
@@ -269,6 +276,7 @@ else if inRange
 // bar, so anything that must happen at a bar's CLOSE is gated on the bar being confirmed.
 if inRange and not nextInRange and barstate.isconfirmed
     rangeDone := true
+    rangeClose := close
     gexFlipToday = gexFlip > 0 and str.format_time(time, "yyyy-MM-dd", tz) == gexDate
     boDay := useVixSwitch and not na(vixChg) and vixChg < -vixDrop and (not boNeedNegGamma or not gexFlipToday or close < gexFlip)
     guardPct = limitPct - limitBuffer
@@ -387,29 +395,39 @@ else
 // ---------- Webhook bridge alerts (realtime only) ----------
 // One JSON alert per change of intent: place / move / cancel per entry tag. varip keeps the state
 // across intrabar ticks so an unchanged order is not re-sent on every tick.
-f_bmsg(string action, string tag, string side, string typ, float price, float tpT, float slT, float beT, float beO, bool ube) =>
+f_bmsg(string action, string tag, string side, string typ, float price, float tpT, float slT, float beT, float beO, bool ube, string extra) =>
     '{"pass":"' + bridgePass + '","id":"' + tag + "-" + action + "-" + str.tostring(time) + "-" + str.tostring(price, format.mintick) +
      '","action":"' + action + '","tag":"' + tag + '","side":"' + side + '","type":"' + typ + '","price":' + str.tostring(price, format.mintick) +
      ',"qty":' + str.tostring(contracts) + ',"tp":' + str.tostring(tpT) + ',"sl":' + str.tostring(slT) +
-     ',"be_trig":' + str.tostring(beT) + ',"be_off":' + str.tostring(beO) + ',"use_be":' + (ube ? "true" : "false") + '}'
+     ',"be_trig":' + str.tostring(beT) + ',"be_off":' + str.tostring(beO) + ',"use_be":' + (ube ? "true" : "false") + extra + '}'
 varip array<float> armedPx = array.new_float(6, na)
-f_sync(int idx, bool ready, string tag, string side, string typ, float price, float tpT, float slT, float beT, float beO, bool ube) =>
+f_sync(int idx, bool ready, string tag, string side, string typ, float price, float tpT, float slT, float beT, float beO, bool ube, string extra) =>
     if useBridge and barstate.isrealtime
         cur = array.get(armedPx, idx)
         if ready and (na(cur) or cur != price)
-            alert(f_bmsg("place", tag, side, typ, price, tpT, slT, beT, beO, ube), alert.freq_all)
+            alert(f_bmsg("place", tag, side, typ, price, tpT, slT, beT, beO, ube, extra), alert.freq_all)
             array.set(armedPx, idx, price)
         else if not ready and not na(cur)
-            alert(f_bmsg("cancel", tag, side, typ, cur, 0, 0, 0, 0, false), alert.freq_all)
+            alert(f_bmsg("cancel", tag, side, typ, cur, 0, 0, 0, 0, false, ""), alert.freq_all)
             array.set(armedPx, idx, na)
 lineTpL = useLineTP ? math.round((rangeHigh - longLvl) / tick) : tpLongT
 lineTpS = useLineTP ? math.round((shortLvl - rangeLow) / tick) : tpShortT
-f_sync(0, longReady,      "Long",       "BUY",  "LIMIT", longLvl,   lineTpL, slTicks, beTrigger, beOffset, useBE)
-f_sync(1, shortReady,     "Short",      "SELL", "LIMIT", shortLvl,  lineTpS, slTicks, beTrigger, beOffset, useBE)
-f_sync(2, flipLongReady,  "Flip Long",  "BUY",  "LIMIT", rangeHigh, flipTp,  flipSl,  beTrigger, beOffset, useBE)
-f_sync(3, flipShortReady, "Flip Short", "SELL", "LIMIT", rangeLow,  flipTp,  flipSl,  beTrigger, beOffset, useBE)
-f_sync(4, boLongReady,    "BO Long",    "BUY",  "STOP",  boLongLvl,  boTp,    boSl,    boBeTrig,  boBeOff,  boUseBE)
-f_sync(5, boShortReady,   "BO Short",   "SELL", "STOP",  boShortLvl, boTp,    boSl,    boBeTrig,  boBeOff,  boUseBE)
+// Bridge decides VIX-drop days (v3.8): each breakout order carries the matching fade order (same line:
+// buy stop above the high <-> sell limit above the high) and the 08:30 price.
+f_alt(string tag, string side, float px, float tpT, bool allowed) =>
+    ',"vix_day":true,"spot":' + str.tostring(rangeClose, format.mintick) + ',"alt":{"tag":"' + tag + '","side":"' + side +
+     '","type":"LIMIT","price":' + str.tostring(px, format.mintick) + ',"tp":' + str.tostring(tpT) + ',"sl":' + str.tostring(slTicks) +
+     ',"be_trig":' + str.tostring(beTrigger) + ',"be_off":' + str.tostring(beOffset) + ',"use_be":' + (useBE ? "true" : "false") +
+     ',"allowed":' + (allowed ? "true" : "false") + '}'
+bridgeFlip = flipRule == "Bridge (automatic)"
+altBoL = bridgeFlip ? f_alt("Short", "SELL", shortLvl, lineTpS, allowShort and not (onePerLevel and shortUsed)) : ""
+altBoS = bridgeFlip ? f_alt("Long", "BUY", longLvl, lineTpL, allowLong and not momSkipLong and not (onePerLevel and longUsed)) : ""
+f_sync(0, longReady,      "Long",       "BUY",  "LIMIT", longLvl,   lineTpL, slTicks, beTrigger, beOffset, useBE, "")
+f_sync(1, shortReady,     "Short",      "SELL", "LIMIT", shortLvl,  lineTpS, slTicks, beTrigger, beOffset, useBE, "")
+f_sync(2, flipLongReady,  "Flip Long",  "BUY",  "LIMIT", rangeHigh, flipTp,  flipSl,  beTrigger, beOffset, useBE, "")
+f_sync(3, flipShortReady, "Flip Short", "SELL", "LIMIT", rangeLow,  flipTp,  flipSl,  beTrigger, beOffset, useBE, "")
+f_sync(4, boLongReady,    "BO Long",    "BUY",  "STOP",  boLongLvl,  boTp,    boSl,    boBeTrig,  boBeOff,  boUseBE, altBoL)
+f_sync(5, boShortReady,   "BO Short",   "SELL", "STOP",  boShortLvl, boTp,    boSl,    boBeTrig,  boBeOff,  boUseBE, altBoS)
 varip bool beAlertSent = false
 if strategy.position_size == 0
     beAlertSent := false

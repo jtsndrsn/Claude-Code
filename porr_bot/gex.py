@@ -221,6 +221,7 @@ def fetch_webull_futures_price(symbol: str, key: str | None = None, secret: str 
                                host: str | None = None) -> float:
     from webull.core.client import ApiClient
     from webull.data.data_client import DataClient
+    _quiet_sdk()
     api = ApiClient(key or os.environ["WB_KEY"], secret or os.environ["WB_SECRET"], "us")
     if host or os.environ.get("WB_HOST"):
         api.add_endpoint("us", host or os.environ["WB_HOST"])
@@ -308,7 +309,7 @@ def summary(res: dict, underlying: str = "QQQ") -> str:
             f"  call wall {res['call_wall']:,.2f}{nq('call_wall')} | put wall {res['put_wall']:,.2f}{nq('put_wall')} | "
             f"gamma flip {flip}\n"
             f"  paste into the GEX Levels indicator: {paste_line(res)}\n"
-            f"  heatmap (add after it, same box): {heat_line(res)}")
+            f"  heatmap (add after it, same box): {heat_line(res, max_strikes=40)}, {heat_line(res, 'oi', max_strikes=40)}")
 
 
 def main(argv=None):

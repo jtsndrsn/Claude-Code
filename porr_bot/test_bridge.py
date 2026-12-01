@@ -202,5 +202,63 @@ class BridgeTest(unittest.TestCase):
         finally:
             os.environ.pop("STATUS_KEY", None); srv.shutdown()
 
+    # ---- v3.8: VIX-drop day decided by the bridge from today's gamma flip
+    def _vix_place(self, b, tag="BO Long", side="BUY", price=1003, spot=1000.0, mid="v1"):
+        alt = ({"tag": "Short", "side": "SELL", "type": "LIMIT", "price": price, "tp": 16, "sl": 7, "be_trig": 4, "be_off": 2,
+                "use_be": True, "allowed": True} if tag == "BO Long" else
+               {"tag": "Long", "side": "BUY", "type": "LIMIT", "price": price, "tp": 16, "sl": 7, "be_trig": 4, "be_off": 2,
+                "use_be": True, "allowed": True})
+        return place(b, tag=tag, side=side, typ="STOP", price=price, mid=mid, tp=48, sl=12, be_trig=8, be_off=4,
+                     vix_day=True, spot=spot, alt=alt)
+
+    def _flip(self, b, flip):
+        b.gex_last = {"date": T0.date().isoformat(), "gamma_flip_nq": flip}
+
+    def test_vix_day_above_flip_places_fade(self):
+        b, _ = mk(); self._flip(b, 999.0)
+        self.assertEqual(self._vix_place(b), "placed")
+        self.assertIn("Short", b.working); self.assertNotIn("BO Long", b.working)
+        self.assertEqual(b.working["Short"][1]["type"], "LIMIT"); self.assertEqual(b.day_mode["mode"], "fade")
+        b.handle({"pass": "pw", "id": "c1", "action": "cancel", "tag": "BO Long"})
+        self.assertEqual(b.working, {})
+
+    def test_vix_day_below_flip_places_breakout(self):
+        b, _ = mk(); self._flip(b, 1001.0)
+        self._vix_place(b)
+        self.assertIn("BO Long", b.working); self.assertEqual(b.working["BO Long"][1]["type"], "STOP")
+        self.assertEqual(b.day_mode["mode"], "bo")
+
+    def test_vix_day_without_flip_keeps_breakouts(self):
+        b, _ = mk()
+        self._vix_place(b)
+        self.assertIn("BO Long", b.working); self.assertIn("no gamma flip", b.day_mode["why"])
+
+    def test_fade_mode_not_allowed_side_is_skipped(self):
+        b, _ = mk(); self._flip(b, 999.0)
+        m = {"pass": "pw", "id": "n1", "action": "place", "tag": "BO Short", "side": "SELL", "type": "STOP", "price": 990,
+             "qty": 10, "tp": 48, "sl": 12, "be_trig": 8, "be_off": 4, "use_be": True, "vix_day": True, "spot": 1000.0,
+             "alt": {"tag": "Long", "side": "BUY", "type": "LIMIT", "price": 990, "tp": 16, "sl": 7, "be_trig": 4,
+                     "be_off": 2, "use_be": True, "allowed": False}}
+        self.assertTrue(b.handle(m).startswith("skipped"))
+        self.assertEqual(b.working, {})
+
+    def test_fade_mode_bridge_breakeven_and_rearm(self):
+        b, _ = mk(); self._flip(b, 999.0)
+        prices = [1003.0]
+        b.price_fn = lambda: prices[-1]; b.be_poll_s = 0
+        self._vix_place(b, "BO Long", "BUY", 1003, mid="a")                    # -> Short limit @ 1003
+        self._vix_place(b, "BO Short", "SELL", 997, mid="b")                   # -> Long limit @ 997
+        px(b, 1003.25)                                                           # short fills (OCA cancels the long)
+        self.assertEqual(b.pos.tag, "Short"); self.assertEqual(b.working, {})
+        self._vix_place(b, "BO Short", "SELL", 997, mid="c")                   # script re-sends while we're short
+        self.assertIn("Long", b.pending)
+        prices.append(1001.75)                                                   # 5 ticks in favor (be_trig 4)
+        b.tick_loop_once()
+        self.assertTrue(b.pos.be_done); self.assertEqual(b.pos.sl_price, 1002.5)   # entry 1003 - 2 ticks
+        px(b, 1002.5)                                                            # breakeven stop hit
+        self.assertIsNone(b.pos)
+        self.assertIn("Long", b.working)                                         # the other side re-armed
+        b.handle({"pass": "pw", "id": "be", "action": "breakeven", "tag": "BO Long"})   # script BE for its BO: ignored
+
 if __name__ == "__main__":
     unittest.main()

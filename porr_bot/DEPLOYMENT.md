@@ -4,7 +4,7 @@ Secrets (API keys, passphrase, Gmail App Password) are stored ONLY in Render's e
 never in this repo or in chat.
 
 ## Overview
-TradingView (PORR v3.7 strategy alerts) -> webhook -> bridge on Render -> Webull PAPER account (MNQ futures).
+TradingView (PORR v3.8 strategy alerts) -> webhook -> bridge on Render -> Webull PAPER account (MNQ futures).
 No PC or Claude session needs to be running.
 
 ## Render (bridge host)
@@ -40,9 +40,17 @@ No PC or Claude session needs to be running.
   - email: EMAIL_TO, EMAIL_FROM (the user's Gmail), SMTP_PASSWORD (Gmail App Password, 16 letters, no spaces)
     created at https://myaccount.google.com/apppasswords
 
+## VIX-drop days and the gamma flip (v3.8)
+- Script input "Gamma-flip rule for breakout days" = Bridge (automatic) (default): on a VIX-drop day the script's
+  breakout alerts carry the matching fade order and the 08:30 price. The bridge compares that price with its 07:00
+  QQQ gamma flip (in NQ prices): below -> breakouts; at/above -> the fades, with the bridge moving the fade's stop
+  to breakeven itself (MNQ price checked every 5 s). No flip that day (GEX job off/failed) -> breakouts.
+- The decision is logged on /status ("VIX-drop day: ...") and kept across a restart.
+- Needs GEX_ENABLED=true and QQQ in GEX_TICKERS. The chart / Strategy Tester still show breakouts on those days.
+
 ## TradingView
 - Chart: MNQ, 1-minute timeframe (not 1 second)
-- Script: strategies/porr.pine v3.7. Inputs "Webhook bridge": Send order alerts ON, passphrase = BRIDGE_PASSPHRASE
+- Script: strategies/porr.pine v3.8. Inputs "Webhook bridge": Send order alerts ON, passphrase = BRIDGE_PASSPHRASE
 - Properties: On realtime bar tick ON
 - One alert: Condition PORR, "alert() function calls only", Webhook URL above, open-ended
 - Re-create the alert after any script or input change
