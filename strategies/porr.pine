@@ -1,5 +1,8 @@
 //@version=6
-// Pre-Open Range Reversal  -  Version 3.6
+// Pre-Open Range Reversal  -  Version 3.7
+// v3.7: breakout days need the VIX drop AND price below today's GEX gamma flip (from the GEX inputs);
+//       a VIX-drop day with price above the flip trades the normal fades. With no GEX flip entered for
+//       today the VIX rule works as before. Untested on history (no GEX history yet). Owner decision 2026-12-01.
 // v3.6: chart visuals only: planned-trade boxes for each side from the last minutes of the range
 //       (default 5), 10 bars wide and sliding right with price until the entry is reached; then a
 //       static position box from the fill bar that extends until TP or stop. Labelled Fade Long /
@@ -95,6 +98,7 @@ boUseBE      = input.bool(true, "Breakout breakeven stop", group = grpB)
 boBeTrig     = input.int(200, "Breakout BE trigger (ticks)", minval = 1, group = grpB)
 boBeOff      = input.int(100, "Breakout BE offset (ticks)", group = grpB)
 boMaxTrades  = input.int(2, "Breakout max trades per day", minval = 1, maxval = 2, group = grpB, tooltip = "One per side: after the first breakout trade ends, the other side can still trigger.")
+boNeedNegGamma = input.bool(true, "Breakouts only below the GEX gamma flip", group = grpB, tooltip = "On a VIX-drop day, trade breakouts only if price at the end of the range (08:30) is BELOW today's gamma flip from the 'GEX levels' inputs (negative gamma: dealers chase moves, so breakouts can run). Above the flip (positive gamma: moves tend to be damped) the day trades the normal fades instead. If no flip is entered for today's date, the VIX rule works as before. Not backtested yet: there is no GEX history.")
 
 grpL = "Limit-move guard"
 useLimitGuard = input.bool(true, "Skip the day when price is near the overnight price limit", group = grpL, tooltip = "CME caps equity-index futures at a 7% move from the previous settlement outside regular hours and lifts the cap at the 08:30 CT open. If the range high or low is within the buffer of that limit, the range line is the limit itself, not a real level, and price can jump straight through it at the open. No trades are taken that day. Never triggered in the Nov 2021 - Nov 2026 backtest (largest overnight move -6.0% on 2025-04-07).")
@@ -265,7 +269,8 @@ else if inRange
 // bar, so anything that must happen at a bar's CLOSE is gated on the bar being confirmed.
 if inRange and not nextInRange and barstate.isconfirmed
     rangeDone := true
-    boDay := useVixSwitch and not na(vixChg) and vixChg < -vixDrop
+    gexFlipToday = gexFlip > 0 and str.format_time(time, "yyyy-MM-dd", tz) == gexDate
+    boDay := useVixSwitch and not na(vixChg) and vixChg < -vixDrop and (not boNeedNegGamma or not gexFlipToday or close < gexFlip)
     guardPct = limitPct - limitBuffer
     upPct = na(prevSettle) ? na : (rangeHigh / prevSettle - 1) * 100
     dnPct = na(prevSettle) ? na : (1 - rangeLow / prevSettle) * 100
@@ -529,7 +534,8 @@ f_setupName(string id) =>
 // zone, stop zone). Levels follow the developing range until 08:30. Until price reaches the entry the
 // box slides right with the current bar (planBars wide); when that side fills, the static position
 // box takes over at the fill bar; a setup that expires unfilled is removed.
-preBo    = rangeDone ? boDay : (useVixSwitch and not na(vixChg) and vixChg < -vixDrop)
+preFlipOk = not boNeedNegGamma or not (gexFlip > 0 and str.format_time(time, "yyyy-MM-dd", tz) == gexDate) or close < gexFlip
+preBo    = rangeDone ? boDay : (useVixSwitch and not na(vixChg) and vixChg < -vixDrop and preFlipOk)
 planWin  = showPlanBox and (showPre or (rangeDone and inTrade and not lastTradeBar)) and not (rangeDone and limitDay)
 longAvail  = preBo ? (allowLong and not boLongUsed and tradesToday < boMaxTrades)
                    : (allowLong and not momSkipLong and not longUsed and not (skipBroken and lowBroken) and tradesToday < maxTrades)

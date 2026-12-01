@@ -229,3 +229,10 @@ D2 + VIX 0.6 +$6,465 (no change). Long fades stopped out on 5 of 7 tries in this
 1-minute bars but was a real stop-out at the 7% limit; v3.4's guard now skips that day.
 Decision: no change to `strategies/porr.pine`. Candidates to re-check with more downtrend data: D2 + VIX 0.6,
 D3 + long-fade SL 150.
+
+## v3.7: breakouts only below the GEX gamma flip (Dec 2026) - untested
+Owner decision 2026-12-01: a VIX-drop day trades breakouts only if price at 08:30 is below that day's gamma flip
+(GEX inputs in the script); above the flip it trades the normal fades. With no flip entered for the day the VIX rule
+is unchanged. Rationale: negative gamma (below the flip) is when dealer hedging extends moves. Not backtested: no
+historical GEX yet (Webull history is being collected daily from 2026-12-01; ThetaData/Databento OPRA would allow a
+backtest). Re-check once enough VIX-drop days with GEX levels have accumulated.
