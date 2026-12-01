@@ -180,7 +180,8 @@ dMonth = month(time, tz)
 dDay   = dayofmonth(time, tz)
 heatEnd = timestamp(tz, dYear, dMonth, dDay, heatEndHr, 0)
 dataT   = useP and pTime != "" and not na(f_hm(pTime, 0)) ? timestamp(tz, dYear, dMonth, dDay, f_hm(pTime, 0), f_hm(pTime, 1)) : na
-heatL   = na(dataT) ? dayStart : math.max(dataT, nz(dayStart, dataT))
+dayFloor = timestamp(tz, dYear, dMonth, dDay, 0, 0)          // never before the current day (Central)
+heatL   = math.max(na(dataT) ? nz(dayStart, dayFloor) : dataT, dayFloor)
 heatR   = math.min(time, heatEnd)
 f_step(array<float> ks) =>
     float st = na
