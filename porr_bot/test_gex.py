@@ -64,8 +64,8 @@ class TestGex(unittest.TestCase):
         import os, tempfile
         r = gex.levels([opt("CALL", 610, 1000), opt("PUT", 590, 1000)], 600.0, nq=24600.0, today=TODAY)
         self.assertIn("call wall 610", gex.summary(r))
-        self.assertEqual(gex.paste_line(r), "date=2026-11-30, call=25010, flip=" + gex.paste_line(r).split("flip=")[1].split(",")[0] + ", put=24190")
-        self.assertTrue(gex.paste_line(r, use_nq=False).startswith("date=2026-11-30, call=610"))
+        self.assertEqual(gex.paste_line(r), f"date=2026-11-30, time={r['time_ct']}, call=25010, flip=" + gex.paste_line(r).split("flip=")[1].split(",")[0] + ", put=24190")
+        self.assertIn(", call=610", gex.paste_line(r, use_nq=False))
         h = gex.heat_line(r, use_nq=False, band=0.05)
         self.assertTrue(h.startswith("gex=590:-") and "|610:+" in h)
         self.assertEqual(gex.heat_line(r, mode="oi", use_nq=False), "oi=590:0/1000|610:1000/0")
