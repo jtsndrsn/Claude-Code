@@ -81,6 +81,15 @@ class Bridge:
         self.gex_last: dict | None = None
         self.gex_log: str | None = None
         self.gex_dir: str | None = None                      # per-strike JSON files, one per day and ticker
+        # VIX-drop days, gamma-flip rule decided here (v3.8): the script sends its breakout orders with the matching
+        # fade order attached ("alt"); below today's flip the breakouts are placed, above it the fades.
+        self.day_mode: dict = {}                             # {"date": "YYYY-MM-DD", "mode": "bo"|"fade", "why": str}
+        self.tag_map: dict[str, str] = {}                    # script tag (BO Long) -> placed tag (Short) in fade mode
+        self.pending: dict[str, dict] = {}                   # fade-mode orders that arrived while in a position
+        self.price_fn = None                                 # callable -> current futures price (bridge-side breakeven)
+        self.be_poll_s = 5.0
+        self._last_px_check = None
+        self._best = None
 
     def _ev(self, text: str) -> None:
         self.events.append((self.now(), text))
@@ -94,7 +103,9 @@ class Bridge:
               "pos": None if p is None else {"tag": p.tag, "dir": p.dir, "qty": p.qty, "entry": p.entry, "tp_id": p.tp_id,
                                              "sl_id": p.sl_id, "sl_price": p.sl_price, "intent": p.intent,
                                              "entry_ts": p.entry_ts.isoformat(), "be_done": p.be_done},
-              "eod_done_for": self.eod_done_for.isoformat() if self.eod_done_for else None}
+              "eod_done_for": self.eod_done_for.isoformat() if self.eod_done_for else None,
+              "day_mode": self.day_mode, "tag_map": self.tag_map, "pending": self.pending,
+              "gex_last": {k: v for k, v in (self.gex_last or {}).items() if k != "strikes"} or None}
         tmp = self.state_path + ".tmp"
         with open(tmp, "w") as fh:
             json.dump(st, fh)
@@ -108,6 +119,11 @@ class Bridge:
             st = json.load(fh)
         for tag, (oid, it) in st.get("working", {}).items():
             self.working[tag] = (oid, it); self.broker.adopt(oid, tag, it["side"], it["qty"])
+        today = self.now().date().isoformat()
+        if (st.get("day_mode") or {}).get("date") == today:
+            self.day_mode = st["day_mode"]; self.tag_map = st.get("tag_map", {}); self.pending = st.get("pending", {})
+        if (st.get("gex_last") or {}).get("date") == today:
+            self.gex_last = st["gex_last"]
         if st.get("eod_done_for"):
             self.eod_done_for = datetime.fromisoformat(st["eod_done_for"]).date() if "T" in st["eod_done_for"] else \
                 datetime.strptime(st["eod_done_for"], "%Y-%m-%d").date()
@@ -179,9 +195,43 @@ class Bridge:
                 self._ev(f"Alert: {act} -> {res}")
             return res
 
+    def _decide_day(self, m: dict) -> str:
+        """VIX-drop day: breakouts below today's gamma flip, fades above it. No flip for today -> breakouts."""
+        today = self.now().date().isoformat()
+        if self.day_mode.get("date") == today:
+            return self.day_mode["mode"]
+        g = self.gex_last if self.gex_last and self.gex_last.get("date") == today else None
+        flip = (g or {}).get("gamma_flip_nq")
+        try:
+            spot = float(m.get("spot"))
+        except (TypeError, ValueError):
+            spot = None
+        if flip and spot is not None:
+            mode = "bo" if spot < flip else "fade"
+            why = f"price {spot:,.2f} {'below' if mode == 'bo' else 'at/above'} gamma flip {flip:,.2f}"
+        else:
+            mode, why = "bo", "no gamma flip for today (GEX job off or failed)"
+        self.day_mode = {"date": today, "mode": mode, "why": why}
+        self.tag_map, self.pending = {}, {}
+        msg = f"VIX-drop day: {why} -> {'BREAKOUTS' if mode == 'bo' else 'FADES instead of breakouts'}"
+        self._ev(msg); log.info(msg)
+        return mode
+
     def _place(self, m: dict) -> str:
         tag = m.get("tag")
         if tag not in ENTRY_TAGS: return "bad tag"
+        alt = m.get("alt")
+        if isinstance(alt, dict) and m.get("vix_day") and self._decide_day(m) == "fade":
+            if not alt.get("allowed", True):
+                self._cancel(tag)
+                return f"skipped: {alt.get('tag')} not allowed today (fade mode)"
+            self.tag_map[tag] = alt["tag"]
+            m = {**m, **{k: v for k, v in alt.items() if k != "allowed"}, "mapped_from": tag, "bridge_be": True}
+            m.pop("alt", None)
+            tag = m["tag"]
+            if self.pos is not None:
+                self.pending[tag] = m
+                return f"pending: {tag} (in a position)"
         if self.pos is not None: return "ignored: in a position"
         if self.now().time() >= self.trade_end: return "ignored: after trade window"
         qty = max(1, min(int(m.get("qty", 1)), self.max_qty))
@@ -197,6 +247,8 @@ class Bridge:
         return "placed"
 
     def _cancel(self, tag) -> str:
+        tag = self.tag_map.get(tag, tag)
+        self.pending.pop(tag, None)
         old = self.working.pop(tag, None)
         if old:
             self.broker.cancel(old[0]); return "cancelled"
@@ -271,12 +323,41 @@ class Bridge:
                 if new: w.writerow(["entry_time", "exit_time", "tag", "dir", "qty", "entry", "exit", "exit_type", "pnl_ticks"])
                 w.writerow([p.entry_ts, f.ts or self.now(), p.tag, p.dir, p.qty, p.entry, f.price, kind, round(ticks, 2)])
         self.pos = None
+        self._best = None
+        if kind != "EOD":                                   # fade mode: arm the other side the script sent meanwhile
+            for t, m in list(self.pending.items()):
+                if t == p.tag:
+                    continue
+                self.pending.pop(t, None)
+                res = self._place(m)
+                self._ev(f"Re-armed {t} after exit -> {res}")
+            self.pending.clear()
 
     # ------------------------------------------------------------------ housekeeping loop
+    def _bridge_breakeven(self, now) -> None:
+        """Fade-mode positions: the script's breakeven alerts follow its breakout position, so the bridge moves
+        the stop itself once price has run be_trig ticks in favor (checked every be_poll_s seconds)."""
+        p = self.pos
+        if p is None or p.be_done or not p.intent.get("bridge_be") or not p.intent.get("use_be", True) or not self.price_fn:
+            return
+        if self._last_px_check and (now - self._last_px_check).total_seconds() < self.be_poll_s:
+            return
+        self._last_px_check = now
+        try:
+            px = float(self.price_fn())
+        except Exception:
+            return
+        self._best = px if self._best is None else (max(self._best, px) if p.dir > 0 else min(self._best, px))
+        if (self._best - p.entry) * p.dir >= float(p.intent.get("be_trig", 0)) * self.tick:
+            with self.lock:
+                if self.pos is p and not p.be_done:
+                    self._breakeven(p.tag); self.save()
+
     def tick_loop_once(self) -> None:
         for f in self.broker.poll_fills():
             self.on_fill(f)
         now = self.now()
+        self._bridge_breakeven(now)
         with self.lock:
             if now.time() >= self.trade_end and self.eod_done_for != now.date() and now.weekday() < 5:
                 self._flatten_all("trade window end")
@@ -293,7 +374,7 @@ class Bridge:
                 g = self.gex_last if self.gex_last and self.gex_last.get("date") == now.date().isoformat() else None
                 self.notify("PORR bridge: up and waiting", f"{now:%Y-%m-%d %H:%M} CT - connected, "
                             f"position: {self.pos.tag if self.pos else 'none'}, working orders: {list(self.working) or 'none'}."
-                            + (f"\n\n{g['text']}" if g else ""))
+                            + (f"\n\n{g['text']}" if g and g.get("text") else ""))
             start = now.replace(hour=8, minute=0, second=0, microsecond=0)
             if now.time() >= time(8, 40) and now.time() < self.trade_end and self.silence_warned_for != now.date() \
                     and (self.last_alert is None or self.last_alert < start):
@@ -374,7 +455,11 @@ def status_html(b: Bridge, tick_value: float = 0.5, comm_per_side: float = 0.74)
         or "<li class='muted'>Nothing yet today</li>"
     last = f"{b.last_alert:%H:%M:%S}" if b.last_alert and b.last_alert.date() == now.date() else "none today"
     g = b.gex_last if b.gex_last and b.gex_last.get("date") == now.date().isoformat() else None
-    gexblk = (f"<h2>Gamma exposure (GEX)</h2><p>{e(g['text']).replace(chr(10), '<br>')}</p>" if g else "")
+    gexblk = (f"<h2>Gamma exposure (GEX)</h2><p>{e(g['text']).replace(chr(10), '<br>')}</p>" if g and g.get("text") else "")
+    dm = b.day_mode if b.day_mode.get("date") == now.date().isoformat() else None
+    if dm:
+        gexblk += (f"<p><b>VIX-drop day:</b> {e(dm['why'])} &rarr; "
+                   f"{'breakouts' if dm['mode'] == 'bo' else 'fades instead of breakouts'}</p>")
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="refresh" content="15">
 <title>PORR Bridge Status</title><style>
@@ -505,6 +590,12 @@ def main() -> None:
     bridge = Bridge(broker, pw, cfg.tick, max_qty, trade_log, br.get("tz", "America/Chicago"), cfg.trade_end,
                     state_path=os.path.join(data_dir, "bridge_state.json"), notify=notify)
     bridge.mode = ("Webull paper" if sandbox else "LIVE ACCOUNT")
+    def futures_price():                                    # for the bridge-side breakeven in fade mode
+        import gex
+        return gex.fetch_webull_futures_price(symbol, os.environ.get("WEBULL_DATA_APP_KEY") or k,
+                                              os.environ.get("WEBULL_DATA_APP_SECRET") or s,
+                                              os.environ.get("WEBULL_DATA_HOST") or ("api.sandbox.webull.com" if sandbox else "api.webull.com"))
+    bridge.price_fn = futures_price
     if str(os.environ.get("GEX_ENABLED", "")).lower() in ("1", "true", "yes"):
         import gex
         gk = os.environ.get("WEBULL_DATA_APP_KEY") or k

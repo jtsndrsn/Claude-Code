@@ -37,6 +37,8 @@ showTags  = input.bool(true, "Price tags", group = grpD)
 showReg   = input.bool(true, "Show regime box (above/below the flip)", group = grpD, tooltip = "Top right: whether price is above the gamma flip (positive gamma: moves tend to be damped and revert) or below it (negative gamma: moves tend to extend), with what that usually means for trading.")
 showGuide = input.bool(true, "Show 'how to read' guide", group = grpD, tooltip = "A short guide in the bottom-right corner explaining each line. Turn off once you know it.")
 lineW     = input.int(2, "Line width", minval = 1, maxval = 4, group = grpD)
+tblSizeIn = input.string("Normal", "Table text size", options = ["Small", "Normal", "Large"], group = grpD, tooltip = "Text size of the regime box and the 'how to read' guide.")
+tblSize   = tblSizeIn == "Small" ? size.small : tblSizeIn == "Large" ? size.large : size.normal
 grpH = "Heatmap (strike by strike)"
 heatMode  = input.string("Net GEX", "Heatmap", options = ["Net GEX", "Call vs put OI", "Total OI", "Off"], group = grpH, tooltip = "Shaded band at each strike from the gex=... or oi=... part of the paste box (both come from gex.py / Claude). Net GEX: green = positive (call-heavy, dampening), red = negative (put-heavy); darker = bigger. Call vs put OI: green upper half = calls, red lower half = puts. Total OI: one color, darker = more contracts. Needs oi=... for the two OI modes.")
 heatOpac  = input.int(25, "Darkest shade (transparency %)", minval = 0, maxval = 90, group = grpH, tooltip = "Transparency of the biggest strike; smaller strikes fade toward fully transparent.")
@@ -225,6 +227,15 @@ if barstate.islast
                 array.push(hb, box.new(heatL, k, heatR, k - half, xloc = xloc.bar_time, border_color = color.new(color.black, 100), bgcolor = color.new(cHeatNeg, f_alpha(pp, mx)),
                      text = heatLbl ? "P " + str.tostring(pp, "#,###") : "", text_size = size.tiny, text_color = chart.fg_color, text_halign = text.align_right))
 
+// OI heatmap selected but the paste box has no oi=... part
+var label noOi = na
+if barstate.islast
+    label.delete(noOi)
+    noOi := na
+    if onDay and (heatMode == "Call vs put OI" or heatMode == "Total OI") and array.size(oK) == 0
+        noOi := label.new(bar_index, close, "Heatmap: no oi=... data in the paste box.\nPaste the full line from the 08:20 email / Claude\n(it includes gex=... and oi=...).",
+             style = label.style_label_left, color = color.new(color.orange, 20), textcolor = color.white, size = tblSize)
+
 // regime box
 var table reg = table.new(position.top_right, 1, 1)
 if showReg and barstate.islast
@@ -232,7 +243,7 @@ if showReg and barstate.islast
         pos = close >= lFlip
         table.cell(reg, 0, 0, (pos ? "Positive gamma" : "Negative gamma") + "\n" + (pos ? "above" : "below") + " flip " + str.tostring(lFlip, format.mintick) +
              "\n" + (pos ? "Expect calmer, range-bound trade:\nwalls tend to hold, fade the extremes" : "Expect faster, trending moves:\nbreaks of walls can run"),
-             bgcolor = color.new(pos ? color.green : color.red, 70), text_color = chart.fg_color, text_size = size.small)
+             bgcolor = color.new(pos ? color.green : color.red, 70), text_color = chart.fg_color, text_size = tblSize)
     else
         table.clear(reg, 0, 0)
 
@@ -249,6 +260,6 @@ if barstate.islast
              "Below flip: dealers chase moves -> trends, breakouts\n" +
              "Gray: other big strikes, pauses/reactions\n" +
              "Levels are a daily map from options open interest,\nnot signals; best with your own entry rules.\n(hover a price tag for details; hide in settings)",
-             bgcolor = color.new(color.gray, 85), text_color = chart.fg_color, text_size = size.small, text_halign = text.align_left)
+             bgcolor = color.new(color.gray, 85), text_color = chart.fg_color, text_size = tblSize, text_halign = text.align_left)
     else
         table.clear(guide, 0, 0)

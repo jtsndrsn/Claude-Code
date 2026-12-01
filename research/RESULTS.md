@@ -236,3 +236,4 @@ Owner decision 2026-12-01: a VIX-drop day trades breakouts only if price at 08:3
 is unchanged. Rationale: negative gamma (below the flip) is when dealer hedging extends moves. Not backtested: no
 historical GEX yet (Webull history is being collected daily from 2026-12-01; ThetaData/Databento OPRA would allow a
 backtest). Re-check once enough VIX-drop days with GEX levels have accumulated.
+v3.8 (same day): the decision moved to the bridge (uses its own 07:00 flip; no daily alert re-creation).
