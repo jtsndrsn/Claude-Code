@@ -128,7 +128,7 @@ def levels(options: list[dict], spot: float, nq: float | None = None, today: dat
     ratio = (nq / spot) if nq else None
     conv = (lambda x: round(x * ratio * 4) / 4 if (ratio and x is not None) else None)
     return {
-        "date": today.isoformat(), "spot": spot, "nq": nq, "ratio": round(ratio, 6) if ratio else None,
+        "date": today.isoformat(), "time_ct": (now or datetime.now(CT)).astimezone(CT).strftime("%H:%M"), "spot": spot, "nq": nq, "ratio": round(ratio, 6) if ratio else None,
         "total_gex_bn": round(total / 1e9, 3), "regime": "positive" if total > 0 else "negative",
         "call_wall": call_wall, "put_wall": put_wall, "gamma_flip": round(flip, 2) if flip else None,
         "call_wall_nq": conv(call_wall), "put_wall_nq": conv(put_wall), "gamma_flip_nq": conv(flip),
@@ -272,7 +272,7 @@ def paste_line(res: dict, use_nq: bool = True) -> str:
     conv = use_nq and res.get("ratio")
     px = (lambda x: round(x * res["ratio"] * 4) / 4) if conv else (lambda x: x)
     fmt = lambda x: f"{px(x):.2f}".rstrip("0").rstrip(".")
-    parts = [f"date={res['date']}", f"call={fmt(res['call_wall'])}"]
+    parts = [f"date={res['date']}"] + ([f"time={res['time_ct']}"] if res.get("time_ct") else []) + [f"call={fmt(res['call_wall'])}"]
     if res.get("gamma_flip"):
         parts.append(f"flip={fmt(res['gamma_flip'])}")
     parts.append(f"put={fmt(res['put_wall'])}")

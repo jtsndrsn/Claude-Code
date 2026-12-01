@@ -6,6 +6,7 @@
 //       date=2026-11-30, call=27170.25, flip=26915.5, put=26758.5, extra=27000|26850
 //     (keys in any order; "extra" = up to 4 levels separated by |; date optional)
 //   - Manual: switch "Source" to Manual and type the numbers.
+//   - time=HH:MM (Central) = when the levels were calculated; the heatmap starts there.
 //   - Heatmap: add gex=price:value|price:value|... (net GEX, $M per 1%) and/or
 //     oi=price:calls/puts|... to the same paste box (gex.py prints both); see the Heatmap settings.
 // Levels must be in THIS chart's price (e.g. NQ prices on an NQ/MNQ chart, QQQ prices on QQQ).
@@ -41,6 +42,7 @@ heatMode  = input.string("Net GEX", "Heatmap", options = ["Net GEX", "Call vs pu
 heatOpac  = input.int(25, "Darkest shade (transparency %)", minval = 0, maxval = 90, group = grpH, tooltip = "Transparency of the biggest strike; smaller strikes fade toward fully transparent.")
 heatLbl   = input.bool(true, "Show values on the bands", group = grpH)
 heatHt    = input.float(0.8, "Band height (share of strike spacing)", minval = 0.1, maxval = 1.0, step = 0.1, group = grpH)
+heatEndHr = input.int(15, "Heatmap ends at (hour, Central)", minval = 9, maxval = 23, group = grpH, tooltip = "The bands start at the time the levels were calculated (time=HH:MM in the paste line; without it, at the start of the day), follow price bar by bar and stop at this hour. 15 = 3:00 pm CT, when options stop trading.")
 cHeatPos  = input.color(color.green, "Positive / calls", group = grpH)
 cHeatNeg  = input.color(color.red, "Negative / puts", group = grpH)
 cHeatTot  = input.color(color.blue, "Total OI", group = grpH)
@@ -56,6 +58,7 @@ f_num(string v) =>
     float x = str.tonumber(str.replace_all(str.trim(v), ",", ""))
     x
 var string  pDate = ""
+var string  pTime = ""
 var float   pCall = na
 var float   pFlip = na
 var float   pPut  = na
@@ -75,6 +78,8 @@ if barstate.isfirst
             v = str.trim(array.get(kv, 1))
             if k == "date"
                 pDate := v
+            else if k == "time"
+                pTime := v
             else if k == "call" or k == "call wall" or k == "cw"
                 pCall := f_num(v)
             else if k == "flip" or k == "gamma flip" or k == "zero gamma"
@@ -158,12 +163,23 @@ if barstate.islast
                     array.push(lbls, label.new(bar_index + 3, p, array.get(names, i) + " " + str.tostring(p, format.mintick),
                          style = label.style_label_left, color = color.new(c, 10), textcolor = color.white, size = size.small, tooltip = array.get(tips, i)))
 
-// heatmap: one band per strike, from the first bar of the levels' date to the right edge
-var int dayStart = na          // time of the first bar of the levels' date (time-anchored: no bar-count limit)
+// heatmap: one band per strike, from the time the levels were calculated (time=HH:MM in the paste line,
+// Central time) up to the current bar, never past 15:00 CT. Time-anchored, so no bar-count limit.
+var int dayStart = na          // time of the first bar of the levels' date (used when no time= is given)
 var bool prevOn = false
 if onDay and (na(dayStart) or not prevOn)
     dayStart := time
 prevOn := onDay
+f_hm(string hm, int which) =>
+    parts = str.split(hm, ":")
+    array.size(parts) == 2 ? int(str.tonumber(array.get(parts, which))) : na
+dYear  = year(time, tz)
+dMonth = month(time, tz)
+dDay   = dayofmonth(time, tz)
+heatEnd = timestamp(tz, dYear, dMonth, dDay, heatEndHr, 0)
+dataT   = useP and pTime != "" and not na(f_hm(pTime, 0)) ? timestamp(tz, dYear, dMonth, dDay, f_hm(pTime, 0), f_hm(pTime, 1)) : na
+heatL   = na(dataT) ? dayStart : math.max(dataT, nz(dayStart, dataT))
+heatR   = math.min(time, heatEnd)
 f_step(array<float> ks) =>
     float st = na
     if array.size(ks) > 1
@@ -183,7 +199,7 @@ if barstate.islast
     array.clear(hb)
     useGex = heatMode == "Net GEX" and array.size(hK) > 0
     useOi  = (heatMode == "Call vs put OI" or heatMode == "Total OI") and array.size(oK) > 0
-    if onDay and not na(dayStart) and (useGex or useOi)
+    if onDay and not na(heatL) and heatR > heatL and (useGex or useOi)
         ks = useGex ? hK : oK
         half = f_step(ks) * heatHt / 2
         float mx = 0.0
@@ -195,18 +211,18 @@ if barstate.islast
             if useGex
                 v = array.get(hG, i)
                 c = color.new(v >= 0 ? cHeatPos : cHeatNeg, f_alpha(v, mx))
-                array.push(hb, box.new(dayStart, k + half, time, k - half, xloc = xloc.bar_time, border_color = color.new(color.black, 100), bgcolor = c, extend = extend.right,
+                array.push(hb, box.new(heatL, k + half, heatR, k - half, xloc = xloc.bar_time, border_color = color.new(color.black, 100), bgcolor = c,
                      text = heatLbl ? (v >= 0 ? "+" : "") + str.tostring(v, "#") + "M" : "", text_size = size.tiny, text_color = chart.fg_color, text_halign = text.align_right))
             else if heatMode == "Total OI"
                 t = array.get(oC, i) + array.get(oP, i)
-                array.push(hb, box.new(dayStart, k + half, time, k - half, xloc = xloc.bar_time, border_color = color.new(color.black, 100), bgcolor = color.new(cHeatTot, f_alpha(t, mx)), extend = extend.right,
+                array.push(hb, box.new(heatL, k + half, heatR, k - half, xloc = xloc.bar_time, border_color = color.new(color.black, 100), bgcolor = color.new(cHeatTot, f_alpha(t, mx)),
                      text = heatLbl ? str.tostring(t, "#,###") : "", text_size = size.tiny, text_color = chart.fg_color, text_halign = text.align_right))
             else
                 cc = array.get(oC, i)
                 pp = array.get(oP, i)
-                array.push(hb, box.new(dayStart, k + half, time, k, xloc = xloc.bar_time, border_color = color.new(color.black, 100), bgcolor = color.new(cHeatPos, f_alpha(cc, mx)), extend = extend.right,
+                array.push(hb, box.new(heatL, k + half, heatR, k, xloc = xloc.bar_time, border_color = color.new(color.black, 100), bgcolor = color.new(cHeatPos, f_alpha(cc, mx)),
                      text = heatLbl ? "C " + str.tostring(cc, "#,###") : "", text_size = size.tiny, text_color = chart.fg_color, text_halign = text.align_right))
-                array.push(hb, box.new(dayStart, k, time, k - half, xloc = xloc.bar_time, border_color = color.new(color.black, 100), bgcolor = color.new(cHeatNeg, f_alpha(pp, mx)), extend = extend.right,
+                array.push(hb, box.new(heatL, k, heatR, k - half, xloc = xloc.bar_time, border_color = color.new(color.black, 100), bgcolor = color.new(cHeatNeg, f_alpha(pp, mx)),
                      text = heatLbl ? "P " + str.tostring(pp, "#,###") : "", text_size = size.tiny, text_color = chart.fg_color, text_halign = text.align_right))
 
 // regime box
