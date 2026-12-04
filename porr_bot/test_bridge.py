@@ -201,6 +201,8 @@ class BridgeTest(unittest.TestCase):
             self.assertIn("gex_log.csv", urllib.request.urlopen(url + "/gex?key=k1").read().decode())
             lv = urllib.request.urlopen(url + "/levels").read().decode()        # public, no key
             self.assertTrue(lv.startswith(f"date={T0.date()}, ") and "\ngex=" in lv and "\noi=24190:0/1000|25010:1500/0" in lv)
+            b.gex_last = {k: v for k, v in b.gex_last.items() if k not in ("pine", "strikes")}   # as after a restart
+            self.assertEqual(urllib.request.urlopen(url + "/levels").read().decode(), lv)      # rebuilt from the saved profile
         finally:
             os.environ.pop("STATUS_KEY", None); srv.shutdown()
 

@@ -307,6 +307,14 @@ def pine_text(res: dict, max_strikes: int = 40) -> str:
     return "\n".join([paste_line(res), heat_line(res, max_strikes=max_strikes), heat_line(res, "oi", max_strikes=max_strikes)])
 
 
+def pine_from_profile(doc: dict) -> str:
+    """Rebuild pine_text from a saved per-strike profile JSON (save_profile), e.g. after a bridge restart."""
+    res = dict(doc)
+    res["strikes"] = {float(s["strike"]): {"call": s["call_gex"], "put": s["put_gex"], "net": s["net_gex"],
+                                          "call_oi": s["call_oi"], "put_oi": s["put_oi"]} for s in doc.get("strikes", [])}
+    return pine_text(res)
+
+
 def summary(res: dict, underlying: str = "QQQ") -> str:
     nq = lambda k: f" (NQ {res[k + '_nq']:,.2f})" if res.get(k + "_nq") else ""
     flip = f"{res['gamma_flip']:,.2f}{nq('gamma_flip')}" if res.get("gamma_flip") else "none within +/-10%"

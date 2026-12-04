@@ -484,6 +484,26 @@ th{{font-weight:600;font-size:13px;color:var(--mute)}} .muted{{color:var(--mute)
 </body></html>"""
 
 
+def levels_text(b: Bridge) -> str | None:
+    """Today's GEX Levels data block: from the 07:00 run, or rebuilt from the saved QQQ profile after a restart."""
+    g = b.gex_last or {}
+    if g.get("pine"):
+        return g["pine"]
+    if g.get("date") and b.gex_dir:
+        path = os.path.join(b.gex_dir, f"{g['date']}_QQQ.json")
+        if os.path.exists(path):
+            try:
+                import gex
+                with open(path) as fh:
+                    doc = json.load(fh)
+                if doc.get("ratio"):
+                    g["pine"] = gex.pine_from_profile(doc)
+                    return g["pine"]
+            except Exception:
+                log.exception("could not rebuild /levels from %s", path)
+    return None
+
+
 def gex_files_response(b: Bridge, path: str, query: str) -> tuple[str, bytes | None]:
     """/gex: list of saved GEX files (log CSV + per-strike JSON per day); /gex/<name>: download one."""
     import re
@@ -532,8 +552,7 @@ def make_handler(bridge: Bridge):
                 self.send_header("Cache-Control", "no-store"); self.end_headers()
                 self.wfile.write(body); return
             if u.path.rstrip("/") == "/levels":                # public: today's GEX data block for the chart
-                g = bridge.gex_last or {}
-                body = g.get("pine")
+                body = levels_text(bridge)
                 self.send_response(200 if body else 404); self.send_header("Content-Type", "text/plain; charset=utf-8")
                 self.send_header("Cache-Control", "no-store"); self.end_headers()
                 self.wfile.write((body or "no levels yet").encode()); return
