@@ -35,6 +35,10 @@ No PC or Claude session needs to be running.
     History: one row per ticker per day in `/var/data/gex_log.csv`, and the full per-strike profile (call/put
     GEX and open interest for every strike) in `/var/data/gex/<date>_<TICKER>.json`. Download page:
     `/gex?key=<STATUS_KEY>` (same key as the status page).
+    Chart automation: `/levels` (public, no key) serves today's QQQ levels in NQ prices as the GEX Levels data
+    block. A Claude scheduled task ("GEX chart update", weekdays 07:20 CT) reads it and rewrites the
+    AUTO_DATA line of the user's saved "GEX Levels" TradingView script (Source = Auto) via the TradingView
+    connector. Nothing to paste; refresh the chart once. If it fails the chart shows "GEX levels are STALE".
   - PORR_SYMBOL=MNQZ6 (roll each quarter: H/M/U/Z), PORR_MAX_CONTRACTS=1
   - secrets: WEBULL_PAPER_APP_KEY, WEBULL_PAPER_APP_SECRET, BRIDGE_PASSPHRASE
   - email: EMAIL_TO, EMAIL_FROM (the user's Gmail), SMTP_PASSWORD (Gmail App Password, 16 letters, no spaces)

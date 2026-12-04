@@ -302,6 +302,11 @@ def heat_line(res: dict, mode: str = "gex", use_nq: bool = True, band: float = 0
     return "gex=" + body
 
 
+def pine_text(res: dict, max_strikes: int = 40) -> str:
+    """The full data block for the GEX Levels indicator (levels line + net GEX heatmap + OI heatmap), NQ prices."""
+    return "\n".join([paste_line(res), heat_line(res, max_strikes=max_strikes), heat_line(res, "oi", max_strikes=max_strikes)])
+
+
 def summary(res: dict, underlying: str = "QQQ") -> str:
     nq = lambda k: f" (NQ {res[k + '_nq']:,.2f})" if res.get(k + "_nq") else ""
     flip = f"{res['gamma_flip']:,.2f}{nq('gamma_flip')}" if res.get("gamma_flip") else "none within +/-10%"
