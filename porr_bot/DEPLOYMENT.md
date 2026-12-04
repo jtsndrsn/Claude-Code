@@ -39,6 +39,8 @@ No PC or Claude session needs to be running.
     block. A Claude scheduled task ("GEX chart update", weekdays 07:20 CT) reads it and rewrites the
     AUTO_DATA line of the user's saved "GEX Levels" TradingView script (Source = Auto) via the TradingView
     connector. Nothing to paste; refresh the chart once. If it fails the chart shows "GEX levels are STALE".
+    `/levels` also carries a `hist=` line (each past day's pre-open call wall / flip / put wall in NQ prices,
+    from gex_log.csv), drawn faintly on past days by GEX Levels ("Past days" settings).
   - PORR_SYMBOL=MNQZ6 (roll each quarter: H/M/U/Z), PORR_MAX_CONTRACTS=1
   - secrets: WEBULL_PAPER_APP_KEY, WEBULL_PAPER_APP_SECRET, BRIDGE_PASSPHRASE
   - email: EMAIL_TO, EMAIL_FROM (the user's Gmail), SMTP_PASSWORD (Gmail App Password, 16 letters, no spaces)

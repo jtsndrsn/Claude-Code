@@ -11,6 +11,8 @@
 //   - time=HH:MM (Central) = when the levels were calculated; the heatmap starts there.
 //   - Heatmap: add gex=price:value|price:value|... (net GEX, $M per 1%) and/or
 //     oi=price:calls/puts|... to the same paste box (gex.py prints both); see the Heatmap settings.
+//   - History: hist=YYYY-MM-DD:call/flip/put|... draws past days' levels faintly on their own days
+//     (the Auto data includes every day saved by the bridge since 2026-11-30).
 // Levels must be in THIS chart's price (e.g. NQ prices on an NQ/MNQ chart, QQQ prices on QQQ).
 // Regime: price above the gamma flip = positive gamma (dealers dampen moves, mean reversion);
 //         below = negative gamma (dealers chase moves, trends and breakouts).
@@ -54,6 +56,11 @@ cHeatPos  = input.color(color.green, "Positive / calls", group = grpH)
 cHeatNeg  = input.color(color.red, "Negative / puts", group = grpH)
 cHeatTot  = input.color(color.blue, "Total OI", group = grpH)
 
+grpP = "Past days"
+showHist  = input.bool(true, "Show past days' levels", group = grpP, tooltip = "Each earlier day's call wall, gamma flip and put wall drawn faintly on that day's bars (from the hist=... data), so you can see how price reacted to them.")
+histTr    = input.int(55, "Past levels transparency (%)", minval = 0, maxval = 95, group = grpP)
+shadeReg  = input.bool(false, "Shade bars by regime", group = grpP, tooltip = "Light green background while price is above that day's gamma flip (positive gamma), light red while below (negative gamma). Today and past days.")
+
 grpC = "Colors"
 cCall  = input.color(color.new(color.green, 20), "Call wall", group = grpC)
 cFlip  = input.color(color.new(color.yellow, 20), "Gamma flip", group = grpC)
@@ -75,6 +82,9 @@ var array<float> hG  = array.new_float()     // net GEX ($M per 1%)
 var array<float> oK  = array.new_float()
 var array<float> oC  = array.new_float()     // call OI
 var array<float> oP  = array.new_float()     // put OI
+var map<string, float> mC = map.new<string, float>()   // past days: date -> call wall / flip / put wall
+var map<string, float> mF = map.new<string, float>()
+var map<string, float> mP = map.new<string, float>()
 if barstate.isfirst
     // accept "," or ";" or new lines between pairs; "," inside numbers (27,170.25) is not supported - use 27170.25
     raw = src == "Auto" ? AUTO_DATA : pasteTxt
@@ -108,6 +118,16 @@ if barstate.isfirst
                         if not na(kk) and not na(vv)
                             array.push(hK, kk)
                             array.push(hG, vv)
+            else if k == "hist"
+                for e in str.split(v, "|")
+                    dv = str.split(e, ":")
+                    if array.size(dv) == 2
+                        lv = str.split(array.get(dv, 1), "/")
+                        dk = str.trim(array.get(dv, 0))
+                        if array.size(lv) == 3
+                            map.put(mC, dk, f_num(array.get(lv, 0)))
+                            map.put(mF, dk, f_num(array.get(lv, 1)))
+                            map.put(mP, dk, f_num(array.get(lv, 2)))
             else if k == "oi"
                 for e in str.split(v, "|")
                     sv = str.split(e, ":")
@@ -141,6 +161,16 @@ plot(v(x1), "Extra 1", cExtra, 1, plot.style_linebr)
 plot(v(x2), "Extra 2", cExtra, 1, plot.style_linebr)
 plot(v(x3), "Extra 3", cExtra, 1, plot.style_linebr)
 plot(v(x4), "Extra 4", cExtra, 1, plot.style_linebr)
+
+// past days' levels (faint) and optional regime shading
+barDate = str.format_time(time, "yyyy-MM-dd", tz)
+isPast  = useP and showHist and barDate != lDate and map.contains(mC, barDate)
+f_h(map<string, float> m) => isPast ? map.get(m, barDate) : na
+plot(f_h(mC), "Past call wall",  color.new(cCall, histTr), 1, plot.style_linebr)
+plot(f_h(mF), "Past gamma flip", color.new(cFlip, histTr), 1, plot.style_linebr)
+plot(f_h(mP), "Past put wall",   color.new(cPut,  histTr), 1, plot.style_linebr)
+dayFlip = onDay and barDate == lDate ? lFlip : useP and barDate != lDate and map.contains(mF, barDate) ? map.get(mF, barDate) : na
+bgcolor(shadeReg and not na(dayFlip) ? (close >= dayFlip ? color.new(color.green, 92) : color.new(color.red, 92)) : na, title = "Regime shading")
 
 // lines to the right edge + price tags (redrawn on the last bar only)
 var array<line>  lns  = array.new<line>()

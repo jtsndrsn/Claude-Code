@@ -251,6 +251,26 @@ def append_log(path: str, res: dict, underlying: str) -> None:
         w.writerow(dict(res, underlying=underlying, time_ct=datetime.now(CT).strftime("%H:%M")))
 
 
+def history_line(log_path: str, underlying: str = "QQQ", max_days: int = 260) -> str:
+    """Past daily levels for the GEX Levels indicator: hist=YYYY-MM-DD:call/flip/put|... (NQ prices).
+    One entry per day from the log: the last run at or before 08:30 CT (the pre-open levels), else that day's last run."""
+    if not log_path or not os.path.exists(log_path):
+        return "hist="
+    days = {}
+    with open(log_path, newline="") as fh:
+        for r in csv.DictReader(fh):
+            if (r.get("underlying") or "").upper() != underlying.upper() or not r.get("call_wall_nq"):
+                continue
+            pre = (r.get("time_ct") or "99:99") <= "08:30"
+            old = days.get(r["date"])
+            if old is None or pre or not old[0]:
+                days[r["date"]] = (pre, r)
+    q = lambda v: f"{round(float(v) * 4) / 4:.2f}".rstrip("0").rstrip(".") if v not in (None, "") else ""
+    out = [f"{d}:{q(r['call_wall_nq'])}/{q(r.get('gamma_flip_nq'))}/{q(r['put_wall_nq'])}"
+           for d, (_, r) in sorted(days.items())[-max_days:]]
+    return "hist=" + "|".join(out)
+
+
 def save_profile(directory: str, res: dict, underlying: str) -> str:
     """Save the day's full per-strike profile (levels + every strike's call/put GEX and OI) as JSON.
     One file per day and ticker: <directory>/<date>_<TICKER>.json (a re-run the same day overwrites it)."""

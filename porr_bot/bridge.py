@@ -485,7 +485,20 @@ th{{font-weight:600;font-size:13px;color:var(--mute)}} .muted{{color:var(--mute)
 
 
 def levels_text(b: Bridge) -> str | None:
-    """Today's GEX Levels data block: from the 07:00 run, or rebuilt from the saved QQQ profile after a restart."""
+    """Today's GEX Levels data block (+ a hist= line of past days' levels from the log)."""
+    today = _levels_today(b)
+    if not today:
+        return None
+    try:
+        import gex
+        return today + "\n" + gex.history_line(b.gex_log)
+    except Exception:
+        log.exception("GEX history line failed")
+        return today
+
+
+def _levels_today(b: Bridge) -> str | None:
+    """Today's block: from the 07:00 run, or rebuilt from the saved QQQ profile after a restart."""
     g = b.gex_last or {}
     if g.get("pine"):
         return g["pine"]
