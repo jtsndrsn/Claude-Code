@@ -73,6 +73,18 @@ class TestGex(unittest.TestCase):
         gex.append_log(path, r, "QQQ"); gex.append_log(path, r, "QQQ")
         self.assertEqual(len(open(path).read().strip().splitlines()), 3)
 
+    def test_history_line_prefers_pre_open_run(self):
+        import os, tempfile
+        path = os.path.join(tempfile.mkdtemp(), "g.csv")
+        with open(path, "w") as fh:
+            fh.write(",".join(gex.LOG_FIELDS) + "\n")
+            fh.write("2026-12-01,07:02,QQQ,600,24600,positive,1,610,590,600,25010.1,24190,24600.3,9\n")
+            fh.write("2026-12-01,16:10,QQQ,600,24600,positive,1,611,589,601,25051,24149,24641,9\n")   # after close: ignored
+            fh.write("2026-12-01,07:02,NVDA,150,,positive,1,160,140,150,,,,9\n")
+            fh.write("2026-12-02,07:01,QQQ,600,24600,negative,-1,612,588,,25092,24108,,9\n")      # no flip
+        self.assertEqual(gex.history_line(path), "hist=2026-12-01:25010/24600.25/24190|2026-12-02:25092//24108")
+        self.assertEqual(gex.history_line(None), "hist=")
+
 
 if __name__ == "__main__":
     unittest.main()
