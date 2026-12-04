@@ -199,6 +199,8 @@ class BridgeTest(unittest.TestCase):
             with self.assertRaises(urllib.error.HTTPError):
                 urllib.request.urlopen(url + "/gex")
             self.assertIn("gex_log.csv", urllib.request.urlopen(url + "/gex?key=k1").read().decode())
+            lv = urllib.request.urlopen(url + "/levels").read().decode()        # public, no key
+            self.assertTrue(lv.startswith(f"date={T0.date()}, ") and "\ngex=" in lv and "\noi=24190:0/1000|25010:1500/0" in lv)
         finally:
             os.environ.pop("STATUS_KEY", None); srv.shutdown()
 

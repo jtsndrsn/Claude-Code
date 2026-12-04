@@ -397,6 +397,8 @@ def _run_gex_impl(b: "Bridge") -> None:
                 texts.append(f"GEX {und}: failed - {res['error'][:120]}")
                 continue
             res["text"] = gex.summary(res, und)
+            if und == "QQQ" and res.get("ratio"):
+                res["pine"] = gex.pine_text(res)            # served at /levels for the daily chart update
             if b.gex_log:
                 gex.append_log(b.gex_log, res, und)
             if b.gex_dir:
@@ -529,6 +531,12 @@ def make_handler(bridge: Bridge):
                 self.send_response(200); self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Cache-Control", "no-store"); self.end_headers()
                 self.wfile.write(body); return
+            if u.path.rstrip("/") == "/levels":                # public: today's GEX data block for the chart
+                g = bridge.gex_last or {}
+                body = g.get("pine")
+                self.send_response(200 if body else 404); self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.send_header("Cache-Control", "no-store"); self.end_headers()
+                self.wfile.write((body or "no levels yet").encode()); return
             if u.path.rstrip("/") == "/gex" or u.path.startswith("/gex/"):
                 key = os.environ.get("STATUS_KEY")
                 if key and parse_qs(u.query).get("key", [""])[0] != key:

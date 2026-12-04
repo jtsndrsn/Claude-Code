@@ -1,7 +1,9 @@
 //@version=6
 // GEX Levels - any symbol
 // Draws gamma exposure (GEX) levels: call wall, gamma flip, put wall, plus up to 4 extra levels.
-// TradingView scripts cannot download options data, so the levels come from you:
+// TradingView scripts cannot download options data, so the levels come from one of:
+//   - Auto (default): the AUTO_DATA line below is rewritten every weekday ~07:10 CT by a scheduled job
+//     (PORR bridge /levels -> this script, NQ prices). Refresh the chart once in the morning.
 //   - Paste box: paste one line, e.g. from Claude, the PORR bridge email or gex.py:
 //       date=2026-11-30, call=27170.25, flip=26915.5, put=26758.5, extra=27000|26850
 //     (keys in any order; "extra" = up to 4 levels separated by |; date optional)
@@ -17,8 +19,11 @@
 // These are tendencies from option positioning (assumes dealers long calls / short puts), not signals.
 indicator("GEX Levels", shorttitle = "GEX", overlay = true, max_labels_count = 50, max_lines_count = 50, max_boxes_count = 300)
 
+// AUTO-DATA: rewritten by the daily update job; keep it on ONE line and do not edit it by hand.
+AUTO_DATA = "date=2026-11-30, call=27170.25, flip=26915.5, put=26758.5"
+
 grpS = "Source"
-src       = input.string("Paste", "Source", options = ["Paste", "Manual"], group = grpS)
+src       = input.string("Auto", "Source", options = ["Auto", "Paste", "Manual"], group = grpS, tooltip = "Auto = levels updated every weekday morning by the scheduled job (refresh the chart once after ~07:15 CT). Paste = the box below. Manual = type the numbers.")
 pasteTxt  = input.text_area("date=2026-11-30, call=27170.25, flip=26915.5, put=26758.5, gex=26347:-333|26635:-244|26964.5:+223|27046.75:+170", "Paste levels here", group = grpS, tooltip = "One line: date=YYYY-MM-DD, call=..., flip=..., put=..., extra=a|b|c (numbers without commas). Ask Claude for 'GEX line for <ticker>' or copy it from the PORR bridge email / gex.py.")
 grpM = "Manual levels"
 mDate  = input.string("", "Date (YYYY-MM-DD, blank = any day)", group = grpM)
@@ -72,7 +77,8 @@ var array<float> oC  = array.new_float()     // call OI
 var array<float> oP  = array.new_float()     // put OI
 if barstate.isfirst
     // accept "," or ";" or new lines between pairs; "," inside numbers (27,170.25) is not supported - use 27170.25
-    txt = str.replace_all(str.replace_all(pasteTxt, "\n", ";"), ",", ";")
+    raw = src == "Auto" ? AUTO_DATA : pasteTxt
+    txt = str.replace_all(str.replace_all(raw, "\n", ";"), ",", ";")
     for part in str.split(txt, ";")
         kv = str.split(part, "=")
         if array.size(kv) == 2
@@ -113,7 +119,7 @@ if barstate.isfirst
                             array.push(oC, nz(f_num(array.get(cp, 0))))
                             array.push(oP, nz(f_num(array.get(cp, 1))))
 
-useP  = src == "Paste"
+useP  = src != "Manual"
 lDate = useP ? pDate : mDate
 lCall = useP ? pCall : (mCall > 0 ? mCall : na)
 lFlip = useP ? pFlip : (mFlip > 0 ? mFlip : na)
@@ -245,6 +251,9 @@ if showReg and barstate.islast
         table.cell(reg, 0, 0, (pos ? "Positive gamma" : "Negative gamma") + "\n" + (pos ? "above" : "below") + " flip " + str.tostring(lFlip, format.mintick) +
              "\n" + (pos ? "Expect calmer, range-bound trade:\nwalls tend to hold, fade the extremes" : "Expect faster, trending moves:\nbreaks of walls can run"),
              bgcolor = color.new(pos ? color.green : color.red, 70), text_color = chart.fg_color, text_size = tblSize)
+    else if lDate != "" and lDate != str.format_time(time, "yyyy-MM-dd", tz)
+        table.cell(reg, 0, 0, "GEX levels are STALE\nlast data: " + lDate + "\n" + (src == "Auto" ? "Refresh the chart after ~07:15 CT;\nif still stale, the daily update failed" : "Paste today's levels"),
+             bgcolor = color.new(color.orange, 60), text_color = chart.fg_color, text_size = tblSize)
     else
         table.clear(reg, 0, 0)
 
