@@ -164,7 +164,8 @@ plot(v(x4), "Extra 4", cExtra, 1, plot.style_linebr)
 
 // past days' levels (faint) and optional regime shading
 barDate = str.format_time(time, "yyyy-MM-dd", tz)
-isPast  = useP and showHist and barDate != lDate and map.contains(mC, barDate)
+newDay  = barDate != barDate[1]   // na on each day's first bar so plot.style_linebr leaves a gap (no vertical step)
+isPast  = useP and showHist and barDate != lDate and map.contains(mC, barDate) and not newDay
 f_h(map<string, float> m) => isPast ? map.get(m, barDate) : na
 plot(f_h(mC), "Past call wall",  color.new(cCall, histTr), 1, plot.style_linebr)
 plot(f_h(mF), "Past gamma flip", color.new(cFlip, histTr), 1, plot.style_linebr)
