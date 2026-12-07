@@ -288,7 +288,7 @@ class WebullBroker:
         if res.status_code != 200:
             return None
         data = res.json(); rows = data.get("data", data) if isinstance(data, dict) else data
-        return sum(float(r.get("quantity", 0) or 0) for r in rows or [] if r.get("symbol") == self.symbol)
+        return sum(_signed_qty(r) for r in rows or [] if r.get("symbol") == self.symbol)
 
     def poll_fills(self) -> list[Fill]:
         try:
@@ -302,6 +302,13 @@ class WebullBroker:
                 self.open_ids.remove(f.order_id)
             out.append(f)
         return out
+
+
+def _signed_qty(r: dict) -> float:
+    """Position quantity, negative for a short (Webull may report shorts as a positive quantity plus a side)."""
+    q = float(r.get("quantity", r.get("position", 0)) or 0)
+    side = str(r.get("position_side") or r.get("side") or r.get("direction") or "").upper()
+    return -abs(q) if ("SHORT" in side or side == "SELL") else q
 
 
 def _find_order(obj, coid):
