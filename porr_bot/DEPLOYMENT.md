@@ -64,6 +64,7 @@ No PC or Claude session needs to be running.
 ## Daily emails (weekdays, CT)
 - 08:20 "up and waiting"; 08:40 warning if no alerts since 08:00
 - 11:00 flatten; after 11:05 daily P&L (today / week / month)
+- 14:50 safety flatten: cancels every open MNQ order on Webull and closes ANY position Webull shows (also manual or leftover ones the bridge never tracked); emails only if it had to close something or could not confirm the account is flat
 - Also: "stop re-placed after restart", "UNTRACKED POSITION", "CHECK POSITION"
 
 ## Webull

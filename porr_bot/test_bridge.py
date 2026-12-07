@@ -63,6 +63,35 @@ class BridgeTest(unittest.TestCase):
         self.assertIsNone(b.pos)
         self.assertIn("EOD", open(log).read())
 
+    def test_safety_flatten_closes_untracked_position(self):
+        b, _ = mk(); sent = []
+        b.notify = lambda subj, body: sent.append(subj)
+        net = {"v": -1.0}                                      # e.g. a leftover manual short the bridge never saw
+        b.broker.net_position = lambda: net["v"]
+        orders = []
+        real = b.broker.place_market
+        b.broker.place_market = lambda tag, side, qty: (orders.append((tag, side, qty)), real(tag, side, qty))[1]
+        b.clock = T0.replace(hour=14, minute=49); b.tick_loop_once()
+        self.assertEqual(orders, [])                          # not before 14:50
+        b.clock = T0.replace(hour=14, minute=50); b.tick_loop_once()
+        self.assertEqual(orders, [])                          # step 1: cancels only
+        b.clock = T0.replace(hour=14, minute=50, second=25); b.tick_loop_once()
+        self.assertEqual(orders, [("FLAT", "BUY", 1)])
+        net["v"] = 0.0
+        b.clock = T0.replace(hour=14, minute=50, second=50); b.tick_loop_once()
+        self.assertEqual(sent, ["PORR bridge: safety flatten closed a position"])
+        b.clock = T0.replace(hour=14, minute=55); b.tick_loop_once()
+        self.assertEqual(len(orders), 1)                      # once a day
+
+    def test_safety_flatten_flat_account_is_quiet(self):
+        b, _ = mk(); sent = []
+        b.notify = lambda subj, body: sent.append(subj)
+        b.broker.net_position = lambda: 0.0
+        for m, sec in ((50, 0), (50, 25), (51, 0)):
+            b.clock = T0.replace(hour=14, minute=m, second=sec); b.tick_loop_once()
+        self.assertEqual(sent, [])
+        self.assertIsNone(b._flat_step)
+
     def test_breakout_stop_entry(self):
         b, _ = mk()
         place(b, tag="BO Long", typ="STOP", price=1010, tp=40, sl=60)

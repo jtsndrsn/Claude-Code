@@ -90,6 +90,11 @@ class Bridge:
         self.be_poll_s = 5.0
         self._last_px_check = None
         self._best = None
+        # daily safety flatten (default 14:50 CT, weekdays): cancel every open order on the symbol and close
+        # whatever position Webull shows, tracked by the bridge or not (e.g. a manual or leftover position)
+        self.flat_time = time(14, 50)
+        self.flat_done_for = None
+        self._flat_step = None                               # (next step, at) while the flatten runs
 
     def _ev(self, text: str) -> None:
         self.events.append((self.now(), text))
@@ -363,6 +368,7 @@ class Bridge:
                 self._flatten_all("trade window end")
                 self.eod_done_for = now.date()
                 self.save()
+        self._safety_flatten(now)
         # morning checks (weekdays): GEX levels from 07:00 (Webull allows ~35 requests/min, about 2 min per ticker),
         # "I'm up" at 08:20, a warning if no alerts by 08:40
         if now.weekday() < 5:
@@ -382,6 +388,59 @@ class Bridge:
                 self.notify("PORR bridge: NO ALERTS from TradingView",
                             "No TradingView alert has arrived since 08:00 CT. Check that the TradingView alert is active "
                             "and the chart is open/connected. The bridge will still flatten at the window end.")
+
+
+    def _safety_flatten(self, now) -> None:
+        """Three steps a few seconds apart, so a closing order's fill shows on Webull before the next read:
+        1) cancel all open orders + close the tracked position, 2) close any remaining (untracked) position,
+        3) check Webull is flat and email the result."""
+        if self._flat_step is None:
+            if now.weekday() >= 5 or self.flat_done_for == now.date() or not (self.flat_time <= now.time() < time(16, 0)):
+                return
+            self.flat_done_for = now.date()
+            with self.lock:
+                self._flatten_all("daily safety flatten")
+                try:
+                    for oid in self.broker.open_order_ids():
+                        self.broker.cancel(oid)
+                except Exception as e:
+                    log.exception("safety flatten: open orders")
+                    self._ev(f"Safety flatten: could not list open orders ({e})")
+                self.save()
+            self._flat_step = (2, now + timedelta(seconds=20))
+            return
+        step, at = self._flat_step
+        if now < at:
+            return
+        try:
+            net = self.broker.net_position()
+        except Exception as e:
+            net, err = None, e
+        else:
+            err = None
+        if step == 2:
+            if net:
+                side = "SELL" if net > 0 else "BUY"
+                self.broker.place_market("FLAT", side, abs(int(net)))
+                self._ev(f"Safety flatten: Webull showed {net:+g} contracts, {side} {abs(int(net))} at market")
+                self._flat_step = (3, now + timedelta(seconds=20))
+                self._flat_closed = net
+            else:
+                self._flat_step = None
+                self._ev("Safety flatten: account flat" if net is not None else f"Safety flatten: position unknown ({err})")
+                if net is None:
+                    self.notify("PORR bridge: CHECK POSITION", f"Daily safety flatten could not read the Webull position ({err}). "
+                                "Check the account and flatten by hand if needed.")
+            return
+        self._flat_step = None
+        if net == 0:
+            self._ev("Safety flatten: account flat")
+            self.notify("PORR bridge: safety flatten closed a position",
+                        f"{now:%Y-%m-%d %H:%M} CT - Webull had {self._flat_closed:+g} contracts the bridge was not managing; "
+                        "closed at market. The account is now flat.")
+        else:
+            self.notify("PORR bridge: CHECK POSITION", f"{now:%Y-%m-%d %H:%M} CT - the safety flatten sent a market order but "
+                        f"Webull still shows {net if net is not None else 'an unknown number of'} contracts. Flatten by hand now.")
 
 
 def _run_gex_impl(b: "Bridge") -> None:
