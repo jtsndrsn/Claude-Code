@@ -11,6 +11,32 @@ def opt(t, k, oi, iv=0.25, exp="2026-12-18"):
 
 
 class TestGex(unittest.TestCase):
+    def test_live_lines_buckets_and_reprices_like_the_full_chain(self):
+        chain = [opt("CALL", 610, 30000, 0.20, "2026-11-30"), opt("PUT", 610, 1000, 0.22, "2026-11-30"),
+                 opt("PUT", 590, 25000, 0.30, "2026-12-04"), opt("CALL", 605, 8000, 0.18, "2026-12-18"),
+                 opt("PUT", 700, 9999, 0.3)]                       # outside +/-4%: left out
+        txt = gex.live_lines(chain, 600.0, 41.0, TODAY)
+        head, body = txt.split("\n")
+        self.assertEqual(head, "lvb=41.000000|0|-1|4|18")
+        self.assertEqual(body, "lv=590:0/0/0~0/0/0~0/25000/30.0~0/0/0|605:0/0/0~0/0/0~0/0/0~8000/0/18.0|"
+                               "610:30000/1000/20.1~0/0/0~0/0/0~0/0/0")
+        # re-pricing from the compact data (what the TradingView script does) matches the full chain closely
+        b_days = [0, None, 4, 18]
+        def total(px):
+            t = 0.0
+            for row in body[3:].split("|"):
+                k, cells = row.split(":")
+                for b, c in enumerate(cells.split("~")):
+                    cc, pp, iv = (float(x) for x in c.split("/"))
+                    if cc + pp == 0:
+                        continue
+                    g = gex.bs_gamma(px, float(k), (b_days[b] + 0.25) / 365, iv / 100)
+                    t += (cc - pp) * g * 100 * px * px * 0.01
+            return t
+        for px in (590.0, 600.0, 612.0):
+            full = gex.total_gex_at(chain[:4], px, TODAY)
+            self.assertAlmostEqual(total(px) / full, 1.0, delta=0.03)
+
     def test_gamma_peaks_at_the_money(self):
         g = [gex.bs_gamma(600, k, 18 / 365, 0.25) for k in (560, 600, 640)]
         self.assertGreater(g[1], g[0]); self.assertGreater(g[1], g[2])
