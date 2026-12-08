@@ -19,7 +19,7 @@
 // How it is used: call wall = likely resistance / magnet, put wall = likely support; in positive gamma
 // the walls tend to hold (fade moves into them), in negative gamma breaks of the walls can run.
 // These are tendencies from option positioning (assumes dealers long calls / short puts), not signals.
-indicator("GEX Levels", shorttitle = "GEX", overlay = true, max_labels_count = 50, max_lines_count = 120, max_boxes_count = 300)
+indicator("GEX Levels", shorttitle = "GEX", overlay = true, max_labels_count = 200, max_lines_count = 120, max_boxes_count = 300)
 
 // AUTO-DATA: rewritten by the daily update job; keep it on ONE line and do not edit it by hand.
 AUTO_DATA = "date=2026-11-30, call=27170.25, flip=26915.5, put=26758.5"
@@ -73,6 +73,8 @@ cOiPut    = input.color(#1E4E8C, "Puts shade", group = grpO)
 cOiLine   = input.color(color.new(color.red, 50), "Split line", group = grpO, tooltip = "Line inside each strike's band where calls end and puts begin; its height follows the call / put share of that strike's open interest.")
 bandTxtIn = input.string("Normal", "Band text size", options = ["Tiny", "Small", "Normal", "Large"], group = grpO, tooltip = "Text on all heatmap bands (Net GEX, Total OI and Call vs put OI).")
 bandTxt   = bandTxtIn == "Tiny" ? size.tiny : bandTxtIn == "Small" ? size.small : bandTxtIn == "Large" ? size.large : size.normal
+bandExt   = input.bool(true, "Extend bands to the right edge", group = grpH, tooltip = "Bands run past the current candle to the right edge of the chart (until the heatmap end hour).")
+bandTxtOf = input.int(5, "Band text: bars right of the current candle", minval = 1, maxval = 100, group = grpH, tooltip = "The band values are drawn this many bars to the right of the current candle, so they stay next to price at any zoom and never cover the candles.")
 
 // ---------- parse the paste box ----------
 f_num(string v) =>
@@ -227,6 +229,7 @@ dataT   = useP and pTime != "" and not na(f_hm(pTime, 0)) ? timestamp(tz, dYear,
 dayFloor = timestamp(tz, dYear, dMonth, dDay, 0, 0)          // never before the current day (Central)
 heatL   = math.max(na(dataT) ? nz(dayStart, dayFloor) : dataT, dayFloor)
 heatR   = math.min(time, heatEnd)
+bandX   = bandExt and time < heatEnd ? extend.right : extend.none   // past the end hour the bands stop there
 f_step(array<float> ks) =>
     float st = na
     if array.size(ks) > 1
@@ -241,10 +244,18 @@ f_alpha(float v, float mx) =>
     mx > 0 ? math.round(100 - (100 - heatOpac) * math.min(math.abs(v) / mx, 1)) : 100
 var array<box> hb = array.new<box>()
 var array<line> hl = array.new<line>()
+var array<label> hlb = array.new<label>()
+f_bandLbl(float y, string txt) =>
+    if heatLbl and txt != ""
+        array.push(hlb, label.new(bar_index + bandTxtOf, y, txt, style = label.style_label_left, color = color.new(color.black, 100),
+             textcolor = chart.fg_color, size = bandTxt))
 if barstate.islast
     for b in hb
         box.delete(b)
     array.clear(hb)
+    for lb in hlb
+        label.delete(lb)
+    array.clear(hlb)
     for l in hl
         line.delete(l)
     array.clear(hl)
@@ -262,12 +273,12 @@ if barstate.islast
             if useGex
                 v = array.get(hG, i)
                 c = color.new(v >= 0 ? cHeatPos : cHeatNeg, f_alpha(v, mx))
-                array.push(hb, box.new(heatL, k + half, heatR, k - half, xloc = xloc.bar_time, border_color = color.new(color.black, 100), bgcolor = c,
-                     text = heatLbl ? (v >= 0 ? "+" : "") + str.tostring(v, "#") + "M" : "", text_size = bandTxt, text_color = chart.fg_color, text_halign = text.align_right))
+                array.push(hb, box.new(heatL, k + half, heatR, k - half, xloc = xloc.bar_time, border_color = color.new(color.black, 100), bgcolor = c, extend = bandX))
+                f_bandLbl(k, (v >= 0 ? "+" : "") + str.tostring(v, "#") + "M")
             else if heatMode == "Total OI"
                 t = array.get(oC, i) + array.get(oP, i)
-                array.push(hb, box.new(heatL, k + half, heatR, k - half, xloc = xloc.bar_time, border_color = color.new(color.black, 100), bgcolor = color.new(cHeatTot, f_alpha(t, mx)),
-                     text = heatLbl ? str.tostring(t, "#,###") : "", text_size = bandTxt, text_color = chart.fg_color, text_halign = text.align_right))
+                array.push(hb, box.new(heatL, k + half, heatR, k - half, xloc = xloc.bar_time, border_color = color.new(color.black, 100), bgcolor = color.new(cHeatTot, f_alpha(t, mx)), extend = bandX))
+                f_bandLbl(k, str.tostring(t, "#,###"))
             else
                 // Call vs put OI: the band is split at the call share (calls on top, puts below), with a line at the split
                 cc = array.get(oC, i)
@@ -279,11 +290,11 @@ if barstate.islast
                     bot = k - half
                     mid = top - (top - bot) * cShare
                     a = f_alpha(tot, mx)
-                    array.push(hb, box.new(heatL, top, heatR, mid, xloc = xloc.bar_time, border_color = color.new(color.black, 100), bgcolor = color.new(cOiCall, a),
-                         text = heatLbl ? "C " + str.tostring(cc, "#,###") + " - " + str.tostring(math.round(cShare * 100)) + "%" : "", text_size = bandTxt, text_color = chart.fg_color, text_halign = text.align_right))
-                    array.push(hb, box.new(heatL, mid, heatR, bot, xloc = xloc.bar_time, border_color = color.new(color.black, 100), bgcolor = color.new(cOiPut, a),
-                         text = heatLbl ? "P " + str.tostring(pp, "#,###") + " - " + str.tostring(100 - math.round(cShare * 100)) + "%" : "", text_size = bandTxt, text_color = chart.fg_color, text_halign = text.align_right))
-                    array.push(hl, line.new(heatL, mid, heatR, mid, xloc = xloc.bar_time, color = cOiLine, width = 1))
+                    array.push(hb, box.new(heatL, top, heatR, mid, xloc = xloc.bar_time, border_color = color.new(color.black, 100), bgcolor = color.new(cOiCall, a), extend = bandX))
+                    array.push(hb, box.new(heatL, mid, heatR, bot, xloc = xloc.bar_time, border_color = color.new(color.black, 100), bgcolor = color.new(cOiPut, a), extend = bandX))
+                    array.push(hl, line.new(heatL, mid, heatR, mid, xloc = xloc.bar_time, extend = bandX, color = cOiLine, width = 1))
+                    f_bandLbl((top + mid) / 2, "C " + str.tostring(cc, "#,###") + " - " + str.tostring(math.round(cShare * 100)) + "%")
+                    f_bandLbl((mid + bot) / 2, "P " + str.tostring(pp, "#,###") + " - " + str.tostring(100 - math.round(cShare * 100)) + "%")
 
 // OI heatmap selected but the paste box has no oi=... part
 var label noOi = na
