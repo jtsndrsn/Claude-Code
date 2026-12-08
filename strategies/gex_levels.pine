@@ -245,10 +245,14 @@ f_alpha(float v, float mx) =>
 var array<box> hb = array.new<box>()
 var array<line> hl = array.new<line>()
 var array<label> hlb = array.new<label>()
-f_bandLbl(float y, string txt) =>
-    if heatLbl and txt != ""
+// text fades with its band: the biggest strike's text is solid, small strikes' text fades out (hidden when nearly invisible)
+f_txtTr(int a) =>
+    int(math.round(float(math.max(0, a - heatOpac)) / float(100 - heatOpac) * 100))
+f_bandLbl(float y, string txt, int a) =>
+    tr = f_txtTr(a)
+    if heatLbl and txt != "" and tr < 90
         array.push(hlb, label.new(bar_index + bandTxtOf, y, txt, style = label.style_label_left, color = color.new(color.black, 100),
-             textcolor = chart.fg_color, size = bandTxt))
+             textcolor = color.new(chart.fg_color, tr), size = bandTxt))
 if barstate.islast
     for b in hb
         box.delete(b)
@@ -274,11 +278,11 @@ if barstate.islast
                 v = array.get(hG, i)
                 c = color.new(v >= 0 ? cHeatPos : cHeatNeg, f_alpha(v, mx))
                 array.push(hb, box.new(heatL, k + half, heatR, k - half, xloc = xloc.bar_time, border_color = color.new(color.black, 100), bgcolor = c, extend = bandX))
-                f_bandLbl(k, (v >= 0 ? "+" : "") + str.tostring(v, "#") + "M")
+                f_bandLbl(k, (v >= 0 ? "+" : "") + str.tostring(v, "#") + "M", f_alpha(v, mx))
             else if heatMode == "Total OI"
                 t = array.get(oC, i) + array.get(oP, i)
                 array.push(hb, box.new(heatL, k + half, heatR, k - half, xloc = xloc.bar_time, border_color = color.new(color.black, 100), bgcolor = color.new(cHeatTot, f_alpha(t, mx)), extend = bandX))
-                f_bandLbl(k, str.tostring(t, "#,###"))
+                f_bandLbl(k, str.tostring(t, "#,###"), f_alpha(t, mx))
             else
                 // Call vs put OI: the band is split at the call share (calls on top, puts below), with a line at the split
                 cc = array.get(oC, i)
@@ -293,8 +297,8 @@ if barstate.islast
                     array.push(hb, box.new(heatL, top, heatR, mid, xloc = xloc.bar_time, border_color = color.new(color.black, 100), bgcolor = color.new(cOiCall, a), extend = bandX))
                     array.push(hb, box.new(heatL, mid, heatR, bot, xloc = xloc.bar_time, border_color = color.new(color.black, 100), bgcolor = color.new(cOiPut, a), extend = bandX))
                     array.push(hl, line.new(heatL, mid, heatR, mid, xloc = xloc.bar_time, extend = bandX, color = cOiLine, width = 1))
-                    f_bandLbl((top + mid) / 2, "C " + str.tostring(cc, "#,###") + " - " + str.tostring(math.round(cShare * 100)) + "%")
-                    f_bandLbl((mid + bot) / 2, "P " + str.tostring(pp, "#,###") + " - " + str.tostring(100 - math.round(cShare * 100)) + "%")
+                    f_bandLbl((top + mid) / 2, "C " + str.tostring(cc, "#,###") + " - " + str.tostring(math.round(cShare * 100)) + "%", a)
+                    f_bandLbl((mid + bot) / 2, "P " + str.tostring(pp, "#,###") + " - " + str.tostring(100 - math.round(cShare * 100)) + "%", a)
 
 // OI heatmap selected but the paste box has no oi=... part
 var label noOi = na
