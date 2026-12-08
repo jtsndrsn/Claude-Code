@@ -135,6 +135,7 @@ def levels(options: list[dict], spot: float, nq: float | None = None, today: dat
         "contracts": sum(1 for o in options if o.get("open_interest")),
         "top_strikes": sorted(((k, round(v / 1e9, 3)) for k, v in net.items()), key=lambda kv: -abs(kv[1]))[:5],
         "strikes": {k: dict(v, net=net[k]) for k, v in sorted(prof.items())},
+        "live": live_lines(options, spot, ratio, today),
     }
 
 
@@ -271,6 +272,40 @@ def history_line(log_path: str, underlying: str = "QQQ", max_days: int = 260) ->
     return "hist=" + "|".join(out)
 
 
+def live_lines(options: list[dict], spot: float, ratio: float | None, today: date, band: float = 0.04) -> str:
+    """Data for the GEX Levels indicator's live heatmap: the script re-prices every strike's gamma from the live
+    futures price (Black-Scholes with each option's 07:00 implied vol), so GEX, walls and flip move with price.
+    Open interest is fixed for the day, so this is all it needs. Expiries are grouped into 4 buckets
+    (today, 1-2 days, 3-7 days, 8+ days); each bucket's days = open-interest-weighted average.
+      lvb=<ratio NQ/QQQ>|<days b0>|<days b1>|<days b2>|<days b3>
+      lv=<QQQ strike>:<calls>/<puts>/<iv %>~... (4 buckets per strike)|..."""
+    def bucket(d: int) -> int:
+        return 0 if d <= 0 else 1 if d <= 2 else 2 if d <= 7 else 3
+    cells: dict[float, list] = {}
+    bw = [[0.0, 0.0] for _ in range(4)]                 # per bucket: sum(oi * days), sum(oi)
+    for o in options:
+        oi, iv = float(o.get("open_interest") or 0), float(o.get("iv") or 0)
+        k = float(o["strike"])
+        if oi <= 0 or iv <= 0 or abs(k / spot - 1) > band:
+            continue
+        d = (date.fromisoformat(o["expiry"]) - today).days
+        b = bucket(d)
+        c = cells.setdefault(k, [[0.0, 0.0, 0.0, 0.0] for _ in range(4)])[b]   # calls, puts, sum(iv*oi), sum(oi)
+        c[0 if o["type"] == "CALL" else 1] += oi
+        c[2] += iv * oi; c[3] += oi
+        bw[b][0] += d * oi; bw[b][1] += oi
+    if not cells:
+        return ""
+    days = [f"{w[0] / w[1]:.2f}".rstrip("0").rstrip(".") if w[1] else "-1" for w in bw]
+    head = f"lvb={ratio or 1:.6f}|" + "|".join(days)
+    fmt = lambda x: f"{x:.2f}".rstrip("0").rstrip(".")
+    rows = []
+    for k in sorted(cells):
+        parts = [f"{c[0]:.0f}/{c[1]:.0f}/{(c[2] / c[3] * 100) if c[3] else 0:.1f}" if c[3] else "0/0/0" for c in cells[k]]
+        rows.append(f"{fmt(k)}:" + "~".join(parts))
+    return head + "\nlv=" + "|".join(rows)
+
+
 def save_profile(directory: str, res: dict, underlying: str) -> str:
     """Save the day's full per-strike profile (levels + every strike's call/put GEX and OI) as JSON.
     One file per day and ticker: <directory>/<date>_<TICKER>.json (a re-run the same day overwrites it)."""
@@ -324,7 +359,10 @@ def heat_line(res: dict, mode: str = "gex", use_nq: bool = True, band: float = 0
 
 def pine_text(res: dict, max_strikes: int = 40) -> str:
     """The full data block for the GEX Levels indicator (levels line + net GEX heatmap + OI heatmap), NQ prices."""
-    return "\n".join([paste_line(res), heat_line(res, max_strikes=max_strikes), heat_line(res, "oi", max_strikes=max_strikes)])
+    lines = [paste_line(res), heat_line(res, max_strikes=max_strikes), heat_line(res, "oi", max_strikes=max_strikes)]
+    if res.get("live"):
+        lines.append(res["live"])
+    return "\n".join(lines)
 
 
 def pine_from_profile(doc: dict) -> str:
