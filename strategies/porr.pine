@@ -1,5 +1,6 @@
 //@version=6
 // Pre-Open Range Reversal  -  Version 3.8
+// v3.8 (box borders): trade box border transparency/width inputs (Colors group).
 // v3.8: the gamma-flip rule for VIX-drop days can be decided by the bridge (default): the script sends its
 //       breakout orders with the matching fade order and the 08:30 price attached; the bridge compares
 //       that price with its own 07:00 gamma flip and places breakouts (below) or the fades (above), and
@@ -164,6 +165,8 @@ colSlBox   = input.color(color.new(color.red, 80),     "Position: stop zone",   
 colBeBox   = input.color(color.new(color.blue, 80),    "Position: stop zone after breakeven", group = grpC)
 showPnlMark = input.bool(true, "Show P&L on exit marks", group = grpV, tooltip = "Adds the trade's net P&L (after commission) to the TP / SL / EOD text on the chart's exit marks, e.g. \"TP +$198.60\". Uses the $0.74-per-contract-per-side commission set in this script; slippage is not included.")
 statsPosStr = input.string("Top right", "Stats table position", options = ["Top right", "Top left", "Bottom right", "Bottom left"], group = grpV)
+boxBdrTr   = input.int(60, "Trade box border transparency (%)", minval = 0, maxval = 100, group = grpC, tooltip = "Border lines of the planned-trade and position boxes, in the box's own color. 0 = solid, 100 = no border.")
+boxBdrW    = input.int(1, "Trade box border width", minval = 1, maxval = 4, group = grpC)
 
 // ---------- Session state ----------
 tick    = syminfo.mintick
@@ -568,10 +571,10 @@ f_plan(box tb, box sb, int startBar, bool show, bool filled, float entry, int tp
         slPx = entry - dir * slT * tick
         if na(t)
             st := bar_index
-            t := box.new(bar_index, math.max(entry, tpPx), bar_index + planBars, math.min(entry, tpPx), border_color = color.new(colTpBox, 0), border_width = 2,
+            t := box.new(bar_index, math.max(entry, tpPx), bar_index + planBars, math.min(entry, tpPx), border_color = color.new(colTpBox, boxBdrTr), border_width = boxBdrW,
                  border_style = line.style_dashed, bgcolor = colTpBox, text = name + " " + str.tostring(entry, format.mintick), text_size = boxTxtSize,
                  text_color = chart.fg_color, text_halign = text.align_left, text_valign = dir > 0 ? text.align_bottom : text.align_top)
-            s := box.new(bar_index, math.max(entry, slPx), bar_index + planBars, math.min(entry, slPx), border_color = color.new(colSlBox, 0), border_width = 2,
+            s := box.new(bar_index, math.max(entry, slPx), bar_index + planBars, math.min(entry, slPx), border_color = color.new(colSlBox, boxBdrTr), border_width = boxBdrW,
                  border_style = line.style_dashed, bgcolor = colSlBox)
         else
             // not filled yet: the box slides right with the current bar
@@ -630,10 +633,10 @@ if showPosBox and inPos
     if na(tpBox)
         boxEntryBar := curEntryBar
         isLongPos = strategy.position_size > 0
-        tpBox := box.new(curEntryBar, math.max(entryPx, posTp), rightEdge, math.min(entryPx, posTp), border_color = color.new(colTpBox, 0), border_width = 2, bgcolor = colTpBox,
+        tpBox := box.new(curEntryBar, math.max(entryPx, posTp), rightEdge, math.min(entryPx, posTp), border_color = color.new(colTpBox, boxBdrTr), border_width = boxBdrW, bgcolor = colTpBox,
              text = f_setupName(tradeId) + " " + str.tostring(entryPx, format.mintick), text_size = boxTxtSize, text_color = chart.fg_color,
              text_halign = text.align_left, text_valign = isLongPos ? text.align_bottom : text.align_top)
-        slBox := box.new(curEntryBar, math.max(entryPx, posSl), rightEdge, math.min(entryPx, posSl), border_color = color.new(slCol, 0), border_width = 2, bgcolor = slCol)
+        slBox := box.new(curEntryBar, math.max(entryPx, posSl), rightEdge, math.min(entryPx, posSl), border_color = color.new(slCol, boxBdrTr), border_width = boxBdrW, bgcolor = slCol)
     else
         box.set_right(tpBox, rightEdge)
         box.set_top(tpBox, math.max(entryPx, posTp))
@@ -642,7 +645,7 @@ if showPosBox and inPos
         box.set_top(slBox, math.max(entryPx, posSl))
         box.set_bottom(slBox, math.min(entryPx, posSl))
         box.set_bgcolor(slBox, slCol)
-        box.set_border_color(slBox, color.new(slCol, 0))
+        box.set_border_color(slBox, color.new(slCol, boxBdrTr))
 
 // Price tags at the right edge for whatever is working now (removed when the order is gone).
 f_tag(label lb, float px, string txt, color c) =>
