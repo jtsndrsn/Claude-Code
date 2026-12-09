@@ -257,7 +257,7 @@ if barstate.islast
                 if extendR
                     array.push(lns, line.new(bar_index - 1, p, bar_index, p, extend = extend.right, color = c, width = i < 3 ? lineW : 1, style = line.style_dashed))
                 if showTags
-                    array.push(lbls, label.new(bar_index + 3, p, array.get(names, i) + " " + str.tostring(p, format.mintick),
+                    array.push(lbls, label.new(bar_index + 3, p, array.get(names, i),
                          style = label.style_label_left, color = color.new(c, 10), textcolor = tagTxtC, size = tagSz, tooltip = array.get(tips, i)))
 
 // ---------- live GEX: re-price every strike's gamma from the live price ----------
@@ -526,7 +526,7 @@ if barstate.islast
                 y = array.get(lvPx, q)
                 if not na(y)
                     array.push(lvLines, line.new(bar_index - 1, y, bar_index, y, extend = extend.right, color = array.get(lvCl, q), width = 1, style = line.style_dotted))
-                    array.push(lvLbls, label.new(bar_index + bandTxtOf + 14, y, array.get(lvNm, q) + " " + str.tostring(y, format.mintick),
+                    array.push(lvLbls, label.new(bar_index + bandTxtOf + 14, y, array.get(lvNm, q),
                          style = label.style_label_lower_left, color = lvLblBg ? color.new(array.get(lvCl, q), 15) : color.new(color.black, 100),
                          textcolor = lvLblBg ? color.white : array.get(lvTc, q), size = lvSz))
 plot(barstate.islast ? lvFlipNow : na, "Live flip", display = display.data_window)
