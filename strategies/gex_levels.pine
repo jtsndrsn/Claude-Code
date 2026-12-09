@@ -73,10 +73,10 @@ cOiPut    = input.color(#1E4E8C, "Puts shade", group = grpO)
 cOiLine   = input.color(color.new(color.red, 50), "Split line", group = grpO, tooltip = "Line inside each strike's band where calls end and puts begin; its height follows the call / put share of that strike's open interest.")
 bandTxtIn = input.string("Normal", "Band text size", options = ["Tiny", "Small", "Normal", "Large"], group = "Text", tooltip = "Text on all heatmap bands (Net GEX, Total OI and Call vs put OI).")
 bandTxt   = bandTxtIn == "Tiny" ? size.tiny : bandTxtIn == "Small" ? size.small : bandTxtIn == "Large" ? size.large : size.normal
-bandExt   = input.bool(true, "Extend bands to the right edge", group = grpH, tooltip = "Bands run past the current candle to the right edge of the chart (until the heatmap end hour).")
+bandExt   = input.bool(false, "Extend bands to the right edge", group = grpH, tooltip = "Bands run past the current candle to the right edge of the chart (until the heatmap end hour).")
 bandTxtOf = input.int(5, "Band text: bars right of the current candle", minval = 1, maxval = 100, group = grpH, tooltip = "The band values are drawn this many bars to the right of the current candle, so they stay next to price at any zoom and never cover the candles.")
 grpL = "Live GEX"
-lvColMin  = input.int(15, "Column every (minutes)", minval = 5, maxval = 60, group = grpL, tooltip = "Live GEX heatmap: one column per this many minutes since the 07:00 data; the last column follows the live price. Fewer minutes = more columns (older ones drop off past 500 boxes).")
+lvColMin  = input.int(1, "Column every (minutes)", minval = 1, maxval = 60, group = grpL, tooltip = "Live GEX heatmap: one column per this many minutes since the 07:00 data; the last column follows the live price. Neighbouring columns with the same color step are merged into one box, so 1-minute columns normally reach back to 07:00. TradingView allows 500 boxes per script: if a busy day needs more, the oldest part is left out (fewer color steps or a smaller near-price range helps).")
 lvShowLv  = input.bool(true, "Show live walls and flip", group = grpL, tooltip = "Dotted lines at the call wall, gamma flip and put wall re-priced from the live price. The solid lines stay at the 07:00 values (what the PORR bridge trades on).")
 oiGex     = input.bool(true, "OI heatmaps: show gamma next to the OI", group = grpH, tooltip = "Call vs put OI and Total OI: adds each strike's net GEX ($M per 1%) to the right of the OI numbers (live re-priced value when live data is there, else the 07:00 value).")
 grpT = "Text"
@@ -99,6 +99,10 @@ hPosMid   = input.color(#26A69A, "Heat: positive mid", group = grpL)
 hPosHi    = input.color(#EEFF41, "Heat: positive strongest", group = grpL)
 hNegMid   = input.color(#E53935, "Heat: negative mid", group = grpL)
 hNegHi    = input.color(#FF40FF, "Heat: negative strongest", group = grpL)
+lvScale   = input.string("Rank near price", "Live color scale", options = ["Rank near price", "Max near price", "Max of all strikes"], group = grpL, tooltip = "Rank near price: strikes near price are ranked from smallest to largest and spread over the whole palette, so every color is used and small differences show. Max near price: scaled to the biggest strike near price. Max of all strikes: scaled to the biggest strike anywhere (old look; far-away walls wash out the strikes near price). Contrast applies to the two Max scales only.")
+lvNear    = input.float(2.0, "Near price: range %", minval = 0.5, maxval = 10.0, step = 0.5, group = grpL, tooltip = "Strikes within this % of the current price set the color scale (and are the only ones drawn when 'Draw only strikes near price' is on).")
+lvOnlyNr  = input.bool(true, "Draw only strikes near price", group = grpL, tooltip = "Saves boxes (TradingView limit 500) so the heatmap reaches further back. Off = every strike, shorter history.")
+lvSteps   = input.int(12, "Color steps", minval = 4, maxval = 40, group = grpL, tooltip = "The palette is split into this many steps; neighbouring columns in the same step merge into one box. Fewer steps = longer history, more steps = finer shading.")
 f_sz(string z) =>
     z == "Tiny" ? size.tiny : z == "Normal" ? size.normal : z == "Large" ? size.large : size.small
 tagSz = f_sz(tagSzIn)
@@ -365,8 +369,8 @@ f_alpha(float v, float mx) =>
 f_alphaL(float v, float mx) =>                       // live heatmap: contrast curve
     mx > 0 ? math.round(100 - (100 - heatOpac) * math.pow(math.min(math.abs(v) / mx, 1), 1 / lvContr)) : 100
 // live heatmap box color: heat palette (color changes with strength) or transparency only; na = too small to draw
-f_lvCol(float v, float mx) =>
-    r = mx > 0 ? math.pow(math.min(math.abs(v) / mx, 1), 1 / lvContr) : 0.0
+f_lvCol(float v, float r0) =>                       // r0 = strength 0..1 from the color scale
+    r = math.max(math.min(nz(r0), 1.0), 0.0)
     color c = na
     if lvPal == "Bookmap"
         if r >= 0.02
@@ -380,7 +384,7 @@ f_lvCol(float v, float mx) =>
         if r >= 0.08
             c := r < 0.6 ? color.from_gradient(r, 0.08, 0.6, color.new(md, 92), color.new(md, lvHeatTr)) : color.from_gradient(r, 0.6, 1.0, color.new(md, lvHeatTr), color.new(hi, lvHeatTr))
     else
-        a = f_alphaL(v, mx)
+        a = math.round(100 - (100 - heatOpac) * r)
         if a < 95
             c := color.new(v >= 0 ? cHeatPos : cHeatNeg, a)
     c
@@ -512,29 +516,65 @@ if barstate.islast
                 array.set(colV, (nc - 1) * n + i, array.get(nt, i))
         chg  = lvColor == "Change since 07:00"
         prv  = lvColor == "Change vs previous column"
+        kn = array.new_float(n, 0.0)                         // strikes in chart prices
+        for i = 0 to n - 1
+            array.set(kn, i, math.round(array.get(lvK, i) * lvR / syminfo.mintick) * syminfo.mintick)
+        allK = lvScale == "Max of all strikes"
+        near = array.new_bool(n, true)
+        for i = 0 to n - 1
+            array.set(near, i, math.abs(array.get(kn, i) - close) <= close * lvNear / 100)
         dv = array.new_float(nc * n, 0.0)                   // what is colored: the value, or its change since the first column
+        srt = array.new_float()                              // |values| near price, for the rank scale
         float mx = 0.0
         for j = 0 to nc * n - 1
             x = array.get(colV, j) - (chg ? array.get(colV, j % n) : prv ? array.get(colV, j >= n ? j - n : j) : 0.0)
             array.set(dv, j, x)
-            mx := math.max(mx, math.abs(x))
-        kn = array.new_float(n, 0.0)                         // strikes in chart prices
-        for i = 0 to n - 1
-            array.set(kn, i, math.round(array.get(lvK, i) * lvR / syminfo.mintick) * syminfo.mintick)
+            if allK or array.get(near, j % n)
+                mx := math.max(mx, math.abs(x))
+                array.push(srt, math.abs(x))
+        array.sort(srt)
+        ns = array.size(srt)
         half = f_step(kn) * heatHt / 2
-        for c = nc - 1 to 0
-            if array.size(lvBoxes) >= 490
-                break
-            L = array.get(colT, c)
-            last = c == nc - 1
-            R = last ? math.max(math.min(time, heatEnd), L + 60000) : array.get(colT, c + 1)
+        // color step of each cell; equal neighbours (same strike) merge into one box, newest columns first
+        rk = array.new_int(n, -999)                          // open run per strike: step key, last column, sample value
+        re = array.new_int(n, 0)
+        rv = array.new_float(n, 0.0)
+        Rlast = math.max(math.min(time, heatEnd), array.get(colT, nc - 1) + 60000)
+        int c = nc - 1
+        bool full = false
+        while c >= -1
             for i = 0 to n - 1
-                v0 = array.get(dv, c * n + i)
-                bc = f_lvCol(v0, mx)
-                if not na(bc) and array.size(lvBoxes) < 490
-                    k = array.get(kn, i)
-                    array.push(lvBoxes, box.new(L, k + half, R, k - half, xloc = xloc.bar_time, border_color = color.new(color.black, 100),
-                         bgcolor = bc, extend = last ? bandX : extend.none))
+                if lvOnlyNr and not array.get(near, i)
+                    continue
+                int key = -999
+                float v0 = 0.0
+                if c >= 0
+                    v0 := array.get(dv, c * n + i)
+                    float r0 = 0.0
+                    if lvScale == "Rank near price"
+                        r0 := ns > 1 ? math.min(array.binary_search_leftmost(srt, math.abs(v0)), ns - 1) / (ns - 1.0) : 1.0
+                    else
+                        r0 := mx > 0 ? math.pow(math.min(math.abs(v0) / mx, 1), 1 / lvContr) : 0.0
+                    q = int(math.round(math.min(r0, 1.0) * lvSteps))
+                    key := lvPal == "Bookmap" ? q : q * 2 + (v0 >= 0 ? 1 : 0)
+                ok = array.get(rk, i)
+                if key != ok or full
+                    if ok != -999                            // close the run: columns c+1 .. re
+                        e = array.get(re, i)
+                        bc = f_lvCol(array.get(rv, i), float(lvPal == "Bookmap" ? ok : int(ok / 2)) / lvSteps)
+                        if not na(bc) and e >= c + 1 and array.size(lvBoxes) < 495
+                            k = array.get(kn, i)
+                            array.push(lvBoxes, box.new(array.get(colT, c + 1), k + half, e == nc - 1 ? Rlast : array.get(colT, e + 1), k - half, xloc = xloc.bar_time,
+                                 border_color = color.new(color.black, 100), bgcolor = bc, extend = e == nc - 1 ? bandX : extend.none))
+                    array.set(rk, i, full ? -999 : key)
+                    array.set(re, i, c)
+                    array.set(rv, i, v0)
+            if full
+                break
+            if array.size(lvBoxes) >= 495 - n                // nearly out of boxes: close every run here and stop
+                full := true
+            else
+                c -= 1
         // values of the live column next to price (fading like the bands)
         for i = 0 to n - 1
             v0 = array.get(dv, (nc - 1) * n + i)
