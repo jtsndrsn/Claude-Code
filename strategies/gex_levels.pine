@@ -91,8 +91,14 @@ lvTxtCall = input.color(#4CAF50, "Live labels: call wall color", group = grpT)
 lvTxtFlip = input.color(#FFEB3B, "Live labels: flip color", group = grpT)
 lvTxtPut  = input.color(#FF8A80, "Live labels: put wall color", group = grpT, tooltip = "Lighter than the put shading so it stays readable on red bands.")
 lvLblBg   = input.bool(false, "Live labels: solid background", group = grpT, tooltip = "Puts the live labels on a box in the line's color (white text) instead of plain text.")
-lvColor   = input.string("Level", "Live colors", options = ["Level", "Change since 07:00"], group = grpL, tooltip = "Level: each strike's live net GEX (green positive, red negative). Change since 07:00: how much each strike's GEX has grown (green) or shrunk (red) since the first column, so shifts during the day stand out; the band values then show the change.")
+lvColor   = input.string("Level", "Live colors", options = ["Level", "Change since 07:00", "Change vs previous column"], group = grpL, tooltip = "Level: each strike's live net GEX (positive / negative colors). Change since 07:00: how much each strike's GEX has grown (positive color) or shrunk (negative color) since the first column. Change vs previous column: the change over the last column only, so each new column lights up where gamma just moved. In the change modes the band values show the change.")
 lvContr   = input.float(2.0, "Live contrast", minval = 1.0, maxval = 4.0, step = 0.5, group = grpL, tooltip = "Boosts the shading of smaller values so changes near price are visible next to big far-away strikes. 1 = linear (old look); 2-3 = more contrast.")
+lvPal     = input.string("Bookmap", "Live palette", options = ["Bookmap", "Heat colors", "Transparency"], group = grpL, tooltip = "Bookmap: one scale by strength whatever the sign - dark blue (small) -> light blue -> yellow -> orange -> red (largest); the band values show + or -. Heat colors: positive and negative get their own colors, strength changes the color (dark -> mid -> bright). Transparency: one color per side, stronger = less transparent (the old look).")
+lvHeatTr  = input.int(45, "Heat colors: transparency %", minval = 0, maxval = 90, group = grpL, tooltip = "How see-through the heat colors are (higher = candles show through more).")
+hPosMid   = input.color(#26A69A, "Heat: positive mid", group = grpL)
+hPosHi    = input.color(#EEFF41, "Heat: positive strongest", group = grpL)
+hNegMid   = input.color(#E53935, "Heat: negative mid", group = grpL)
+hNegHi    = input.color(#FF40FF, "Heat: negative strongest", group = grpL)
 f_sz(string z) =>
     z == "Tiny" ? size.tiny : z == "Normal" ? size.normal : z == "Large" ? size.large : size.small
 tagSz = f_sz(tagSzIn)
@@ -358,6 +364,26 @@ f_alpha(float v, float mx) =>
     mx > 0 ? math.round(100 - (100 - heatOpac) * math.min(math.abs(v) / mx, 1)) : 100
 f_alphaL(float v, float mx) =>                       // live heatmap: contrast curve
     mx > 0 ? math.round(100 - (100 - heatOpac) * math.pow(math.min(math.abs(v) / mx, 1), 1 / lvContr)) : 100
+// live heatmap box color: heat palette (color changes with strength) or transparency only; na = too small to draw
+f_lvCol(float v, float mx) =>
+    r = mx > 0 ? math.pow(math.min(math.abs(v) / mx, 1), 1 / lvContr) : 0.0
+    color c = na
+    if lvPal == "Bookmap"
+        if r >= 0.02
+            bm = r < 0.3 ? color.from_gradient(r, 0.0, 0.3, #0A1A33, #1F5F99) : r < 0.55 ? color.from_gradient(r, 0.3, 0.55, #1F5F99, #6EC6E6) :
+                 r < 0.75 ? color.from_gradient(r, 0.55, 0.75, #6EC6E6, #F2E55C) : r < 0.9 ? color.from_gradient(r, 0.75, 0.9, #F2E55C, #F29A2E) :
+                 color.from_gradient(r, 0.9, 1.0, #F29A2E, #E8331C)
+            c := color.new(bm, lvHeatTr)
+    else if lvPal == "Heat colors"
+        md = v >= 0 ? hPosMid : hNegMid
+        hi = v >= 0 ? hPosHi : hNegHi
+        if r >= 0.08
+            c := r < 0.6 ? color.from_gradient(r, 0.08, 0.6, color.new(md, 92), color.new(md, lvHeatTr)) : color.from_gradient(r, 0.6, 1.0, color.new(md, lvHeatTr), color.new(hi, lvHeatTr))
+    else
+        a = f_alphaL(v, mx)
+        if a < 95
+            c := color.new(v >= 0 ? cHeatPos : cHeatNeg, a)
+    c
 var array<box> hb = array.new<box>()
 var array<line> hl = array.new<line>()
 var array<label> hlb = array.new<label>()
@@ -484,11 +510,12 @@ if barstate.islast
         if live                                              // the last column follows the live price
             for i = 0 to n - 1
                 array.set(colV, (nc - 1) * n + i, array.get(nt, i))
-        chg = lvColor == "Change since 07:00"
+        chg  = lvColor == "Change since 07:00"
+        prv  = lvColor == "Change vs previous column"
         dv = array.new_float(nc * n, 0.0)                   // what is colored: the value, or its change since the first column
         float mx = 0.0
         for j = 0 to nc * n - 1
-            x = array.get(colV, j) - (chg ? array.get(colV, j % n) : 0.0)
+            x = array.get(colV, j) - (chg ? array.get(colV, j % n) : prv ? array.get(colV, j >= n ? j - n : j) : 0.0)
             array.set(dv, j, x)
             mx := math.max(mx, math.abs(x))
         kn = array.new_float(n, 0.0)                         // strikes in chart prices
@@ -503,15 +530,15 @@ if barstate.islast
             R = last ? math.max(math.min(time, heatEnd), L + 60000) : array.get(colT, c + 1)
             for i = 0 to n - 1
                 v0 = array.get(dv, c * n + i)
-                a = f_alphaL(v0, mx)
-                if a < 95 and array.size(lvBoxes) < 490
+                bc = f_lvCol(v0, mx)
+                if not na(bc) and array.size(lvBoxes) < 490
                     k = array.get(kn, i)
                     array.push(lvBoxes, box.new(L, k + half, R, k - half, xloc = xloc.bar_time, border_color = color.new(color.black, 100),
-                         bgcolor = color.new(v0 >= 0 ? cHeatPos : cHeatNeg, a), extend = last ? bandX : extend.none))
+                         bgcolor = bc, extend = last ? bandX : extend.none))
         // values of the live column next to price (fading like the bands)
         for i = 0 to n - 1
             v0 = array.get(dv, (nc - 1) * n + i)
-            f_bandLbl(array.get(kn, i), (chg ? "chg " : "") + (v0 >= 0 ? "+" : "") + str.tostring(v0, "#") + "M", f_alphaL(v0, mx), v0 >= 0)
+            f_bandLbl(array.get(kn, i), (chg or prv ? "chg " : "") + (v0 >= 0 ? "+" : "") + str.tostring(v0, "#") + "M", f_alphaL(v0, mx), v0 >= 0)
         // live walls and flip (dotted)
         if lvShowLv and live
             cwI = array.indexof(cgs, array.max(cgs))
