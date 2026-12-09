@@ -71,13 +71,30 @@ grpO = "Call vs put OI heatmap"
 cOiCall   = input.color(#787878, "Calls shade", group = grpO)
 cOiPut    = input.color(#1E4E8C, "Puts shade", group = grpO)
 cOiLine   = input.color(color.new(color.red, 50), "Split line", group = grpO, tooltip = "Line inside each strike's band where calls end and puts begin; its height follows the call / put share of that strike's open interest.")
-bandTxtIn = input.string("Normal", "Band text size", options = ["Tiny", "Small", "Normal", "Large"], group = grpO, tooltip = "Text on all heatmap bands (Net GEX, Total OI and Call vs put OI).")
+bandTxtIn = input.string("Normal", "Band text size", options = ["Tiny", "Small", "Normal", "Large"], group = "Text", tooltip = "Text on all heatmap bands (Net GEX, Total OI and Call vs put OI).")
 bandTxt   = bandTxtIn == "Tiny" ? size.tiny : bandTxtIn == "Small" ? size.small : bandTxtIn == "Large" ? size.large : size.normal
 bandExt   = input.bool(true, "Extend bands to the right edge", group = grpH, tooltip = "Bands run past the current candle to the right edge of the chart (until the heatmap end hour).")
 bandTxtOf = input.int(5, "Band text: bars right of the current candle", minval = 1, maxval = 100, group = grpH, tooltip = "The band values are drawn this many bars to the right of the current candle, so they stay next to price at any zoom and never cover the candles.")
 grpL = "Live GEX"
 lvColMin  = input.int(15, "Column every (minutes)", minval = 5, maxval = 60, group = grpL, tooltip = "Live GEX heatmap: one column per this many minutes since the 07:00 data; the last column follows the live price. Fewer minutes = more columns (older ones drop off past 500 boxes).")
 lvShowLv  = input.bool(true, "Show live walls and flip", group = grpL, tooltip = "Dotted lines at the call wall, gamma flip and put wall re-priced from the live price. The solid lines stay at the 07:00 values (what the PORR bridge trades on).")
+oiGex     = input.bool(true, "OI heatmaps: show gamma next to the OI", group = grpH, tooltip = "Call vs put OI and Total OI: adds each strike's net GEX ($M per 1%) to the right of the OI numbers (live re-priced value when live data is there, else the 07:00 value).")
+grpT = "Text"
+tagSzIn   = input.string("Small", "Level tags: size", options = ["Tiny", "Small", "Normal", "Large"], group = grpT, tooltip = "Price tags of the solid 07:00 lines (Call wall, Gamma flip, Put wall, Level).")
+tagTxtC   = input.color(color.white, "Level tags: text color", group = grpT)
+bandTxtMd = input.string("Chart default", "Band values: color", options = ["Chart default", "Custom", "Side bias"], group = grpT, tooltip = "Text on the heatmap bands (size: 'Band text size'). Side bias: Call vs put OI / Total OI color each strike by the bigger side (calls over 50% = calls color, puts over 50% = puts color); Net / Live GEX by sign (positive = calls color, negative = puts color). Small strikes still fade.")
+bandTxtC  = input.color(#B2B5BE, "Band values: custom color", group = grpT)
+biasCallC = input.color(#4CAF50, "Side bias: calls color", group = grpT)
+biasPutC  = input.color(#FF5252, "Side bias: puts color", group = grpT)
+lvSzIn    = input.string("Small", "Live labels: size", options = ["Tiny", "Small", "Normal", "Large"], group = grpT, tooltip = "Labels of the dotted live call wall, flip and put wall. They sit just above their line.")
+lvTxtCall = input.color(#4CAF50, "Live labels: call wall color", group = grpT)
+lvTxtFlip = input.color(#FFEB3B, "Live labels: flip color", group = grpT)
+lvTxtPut  = input.color(#FF8A80, "Live labels: put wall color", group = grpT, tooltip = "Lighter than the put shading so it stays readable on red bands.")
+lvLblBg   = input.bool(false, "Live labels: solid background", group = grpT, tooltip = "Puts the live labels on a box in the line's color (white text) instead of plain text.")
+f_sz(string z) =>
+    z == "Tiny" ? size.tiny : z == "Normal" ? size.normal : z == "Large" ? size.large : size.small
+tagSz = f_sz(tagSzIn)
+lvSz  = f_sz(lvSzIn)
 
 // ---------- parse the paste box ----------
 f_num(string v) =>
@@ -187,7 +204,8 @@ x1 = f_x(0, mX1)
 x2 = f_x(1, mX2)
 x3 = f_x(2, mX3)
 x4 = f_x(3, mX4)
-hasLive = array.size(lvK) > 0 and not na(lvR) and array.size(lvB) == 4 and heatMode == "Live GEX"
+lvAvail = array.size(lvK) > 0 and not na(lvR) and array.size(lvB) == 4
+hasLive = lvAvail and heatMode == "Live GEX"
 
 onDay = not onlyDate or lDate == "" or str.format_time(time, "yyyy-MM-dd", tz) == lDate
 v(float p) => onDay ? p : na
@@ -238,96 +256,7 @@ if barstate.islast
                     array.push(lns, line.new(bar_index - 1, p, bar_index, p, extend = extend.right, color = c, width = i < 3 ? lineW : 1, style = line.style_dashed))
                 if showTags
                     array.push(lbls, label.new(bar_index + 3, p, array.get(names, i) + " " + str.tostring(p, format.mintick),
-                         style = label.style_label_left, color = color.new(c, 10), textcolor = color.white, size = size.small, tooltip = array.get(tips, i)))
-
-// heatmap: one band per strike, from the time the levels were calculated (time=HH:MM in the paste line,
-// Central time) up to the current bar, never past 15:00 CT. Time-anchored, so no bar-count limit.
-var int dayStart = na          // time of the first bar of the levels' date (used when no time= is given)
-var bool prevOn = false
-if onDay and (na(dayStart) or not prevOn)
-    dayStart := time
-prevOn := onDay
-f_hm(string hm, int which) =>
-    parts = str.split(hm, ":")
-    array.size(parts) == 2 ? int(str.tonumber(array.get(parts, which))) : na
-dYear  = year(time, tz)
-dMonth = month(time, tz)
-dDay   = dayofmonth(time, tz)
-heatEnd = timestamp(tz, dYear, dMonth, dDay, heatEndHr, 0)
-dataT   = useP and pTime != "" and not na(f_hm(pTime, 0)) ? timestamp(tz, dYear, dMonth, dDay, f_hm(pTime, 0), f_hm(pTime, 1)) : na
-dayFloor = timestamp(tz, dYear, dMonth, dDay, 0, 0)          // never before the current day (Central)
-heatL   = math.max(na(dataT) ? nz(dayStart, dayFloor) : dataT, dayFloor)
-heatR   = math.min(time, heatEnd)
-bandX   = bandExt and time < heatEnd ? extend.right : extend.none   // past the end hour the bands stop there
-f_step(array<float> ks) =>
-    float st = na
-    if array.size(ks) > 1
-        srt = array.copy(ks)
-        array.sort(srt)
-        for i = 1 to array.size(srt) - 1
-            d = array.get(srt, i) - array.get(srt, i - 1)
-            if d > 0
-                st := na(st) ? d : math.min(st, d)
-    nz(st, syminfo.mintick * 40)
-f_alpha(float v, float mx) =>
-    mx > 0 ? math.round(100 - (100 - heatOpac) * math.min(math.abs(v) / mx, 1)) : 100
-var array<box> hb = array.new<box>()
-var array<line> hl = array.new<line>()
-var array<label> hlb = array.new<label>()
-// text fades with its band: the biggest strike's text is solid, small strikes' text fades out (hidden when nearly invisible)
-f_txtTr(int a) =>
-    int(math.round(float(math.max(0, a - heatOpac)) / float(100 - heatOpac) * 100))
-f_bandLbl(float y, string txt, int a) =>
-    tr = f_txtTr(a)
-    if heatLbl and txt != "" and tr < 90
-        array.push(hlb, label.new(bar_index + bandTxtOf, y, txt, style = label.style_label_left, color = color.new(color.black, 100),
-             textcolor = color.new(chart.fg_color, tr), size = bandTxt))
-if barstate.islast
-    for b in hb
-        box.delete(b)
-    array.clear(hb)
-    for lb in hlb
-        label.delete(lb)
-    array.clear(hlb)
-    for l in hl
-        line.delete(l)
-    array.clear(hl)
-    useGex = (heatMode == "Net GEX" or (heatMode == "Live GEX" and not hasLive)) and array.size(hK) > 0
-    useOi  = (heatMode == "Call vs put OI" or heatMode == "Total OI") and array.size(oK) > 0
-    if onDay and not na(heatL) and heatR > heatL and (useGex or useOi)
-        ks = useGex ? hK : oK
-        half = f_step(ks) * heatHt / 2
-        float mx = 0.0
-        for i = 0 to array.size(ks) - 1
-            m = useGex ? math.abs(array.get(hG, i)) : array.get(oC, i) + array.get(oP, i)
-            mx := math.max(mx, m)
-        for i = 0 to array.size(ks) - 1
-            k = array.get(ks, i)
-            if useGex
-                v = array.get(hG, i)
-                c = color.new(v >= 0 ? cHeatPos : cHeatNeg, f_alpha(v, mx))
-                array.push(hb, box.new(heatL, k + half, heatR, k - half, xloc = xloc.bar_time, border_color = color.new(color.black, 100), bgcolor = c, extend = bandX))
-                f_bandLbl(k, (v >= 0 ? "+" : "") + str.tostring(v, "#") + "M", f_alpha(v, mx))
-            else if heatMode == "Total OI"
-                t = array.get(oC, i) + array.get(oP, i)
-                array.push(hb, box.new(heatL, k + half, heatR, k - half, xloc = xloc.bar_time, border_color = color.new(color.black, 100), bgcolor = color.new(cHeatTot, f_alpha(t, mx)), extend = bandX))
-                f_bandLbl(k, str.tostring(t, "#,###"), f_alpha(t, mx))
-            else
-                // Call vs put OI: the band is split at the call share (calls on top, puts below), with a line at the split
-                cc = array.get(oC, i)
-                pp = array.get(oP, i)
-                tot = cc + pp
-                if tot > 0
-                    cShare = cc / tot
-                    top = k + half
-                    bot = k - half
-                    mid = top - (top - bot) * cShare
-                    a = f_alpha(tot, mx)
-                    array.push(hb, box.new(heatL, top, heatR, mid, xloc = xloc.bar_time, border_color = color.new(color.black, 100), bgcolor = color.new(cOiCall, a), extend = bandX))
-                    array.push(hb, box.new(heatL, mid, heatR, bot, xloc = xloc.bar_time, border_color = color.new(color.black, 100), bgcolor = color.new(cOiPut, a), extend = bandX))
-                    array.push(hl, line.new(heatL, mid, heatR, mid, xloc = xloc.bar_time, extend = bandX, color = cOiLine, width = 1))
-                    f_bandLbl((top + mid) / 2, "C " + str.tostring(cc, "#,###") + " - " + str.tostring(math.round(cShare * 100)) + "%", a)
-                    f_bandLbl((mid + bot) / 2, "P " + str.tostring(pp, "#,###") + " - " + str.tostring(100 - math.round(cShare * 100)) + "%", a)
+                         style = label.style_label_left, color = color.new(c, 10), textcolor = tagTxtC, size = tagSz, tooltip = array.get(tips, i)))
 
 // ---------- live GEX: re-price every strike's gamma from the live price ----------
 // GEX per strike = (calls - puts) x Black-Scholes gamma x 100 x price^2 x 1%, in QQQ terms (price = chart price / ratio).
@@ -394,6 +323,124 @@ f_flip(float S, int t, int endT) =>
         pp := px
     best
 
+// heatmap: one band per strike, from the time the levels were calculated (time=HH:MM in the paste line,
+// Central time) up to the current bar, never past 15:00 CT. Time-anchored, so no bar-count limit.
+var int dayStart = na          // time of the first bar of the levels' date (used when no time= is given)
+var bool prevOn = false
+if onDay and (na(dayStart) or not prevOn)
+    dayStart := time
+prevOn := onDay
+f_hm(string hm, int which) =>
+    parts = str.split(hm, ":")
+    array.size(parts) == 2 ? int(str.tonumber(array.get(parts, which))) : na
+dYear  = year(time, tz)
+dMonth = month(time, tz)
+dDay   = dayofmonth(time, tz)
+heatEnd = timestamp(tz, dYear, dMonth, dDay, heatEndHr, 0)
+dataT   = useP and pTime != "" and not na(f_hm(pTime, 0)) ? timestamp(tz, dYear, dMonth, dDay, f_hm(pTime, 0), f_hm(pTime, 1)) : na
+dayFloor = timestamp(tz, dYear, dMonth, dDay, 0, 0)          // never before the current day (Central)
+heatL   = math.max(na(dataT) ? nz(dayStart, dayFloor) : dataT, dayFloor)
+heatR   = math.min(time, heatEnd)
+bandX   = bandExt and time < heatEnd ? extend.right : extend.none   // past the end hour the bands stop there
+f_step(array<float> ks) =>
+    float st = na
+    if array.size(ks) > 1
+        srt = array.copy(ks)
+        array.sort(srt)
+        for i = 1 to array.size(srt) - 1
+            d = array.get(srt, i) - array.get(srt, i - 1)
+            if d > 0
+                st := na(st) ? d : math.min(st, d)
+    nz(st, syminfo.mintick * 40)
+f_alpha(float v, float mx) =>
+    mx > 0 ? math.round(100 - (100 - heatOpac) * math.min(math.abs(v) / mx, 1)) : 100
+var array<box> hb = array.new<box>()
+var array<line> hl = array.new<line>()
+var array<label> hlb = array.new<label>()
+// text fades with its band: the biggest strike's text is solid, small strikes' text fades out (hidden when nearly invisible)
+f_txtTr(int a) =>
+    int(math.round(float(math.max(0, a - heatOpac)) / float(100 - heatOpac) * 100))
+f_bandLbl(float y, string txt, int a, bool isCall) =>
+    tr = f_txtTr(a)
+    base = bandTxtMd == "Side bias" ? (isCall ? biasCallC : biasPutC) : bandTxtMd == "Custom" ? bandTxtC : chart.fg_color
+    if heatLbl and txt != "" and tr < 90
+        array.push(hlb, label.new(bar_index + bandTxtOf, y, txt, style = label.style_label_left, color = color.new(color.black, 100),
+             textcolor = color.new(base, tr), size = bandTxt))
+// net GEX text of the strike nearest k (within tol), for the OI heatmaps
+f_gexTxt(float k, array<float> gK, array<float> gV, float tol) =>
+    string out = ""
+    if array.size(gK) > 0
+        int bi = -1
+        float bd = tol
+        for j = 0 to array.size(gK) - 1
+            d = math.abs(array.get(gK, j) - k)
+            if d <= bd
+                bd := d
+                bi := j
+        if bi >= 0
+            g = array.get(gV, bi)
+            out := "  |  " + (g >= 0 ? "+" : "") + str.tostring(g, "#") + "M"
+    out
+if barstate.islast
+    for b in hb
+        box.delete(b)
+    array.clear(hb)
+    for lb in hlb
+        label.delete(lb)
+    array.clear(hlb)
+    for l in hl
+        line.delete(l)
+    array.clear(hl)
+    useGex = (heatMode == "Net GEX" or (heatMode == "Live GEX" and not hasLive)) and array.size(hK) > 0
+    useOi  = (heatMode == "Call vs put OI" or heatMode == "Total OI") and array.size(oK) > 0
+    if onDay and not na(heatL) and heatR > heatL and (useGex or useOi)
+        ks = useGex ? hK : oK
+        half = f_step(ks) * heatHt / 2
+        float mx = 0.0
+        for i = 0 to array.size(ks) - 1
+            m = useGex ? math.abs(array.get(hG, i)) : array.get(oC, i) + array.get(oP, i)
+            mx := math.max(mx, m)
+        gK = array.new_float()
+        gV = array.new_float()
+        if useOi and oiGex
+            if lvAvail
+                [ntg, cg1, pg1] = f_prof(close / lvR, time, heatEnd)
+                for i = 0 to array.size(lvK) - 1
+                    array.push(gK, array.get(lvK, i) * lvR)
+                    array.push(gV, array.get(ntg, i))
+            else if array.size(hK) > 0
+                for i = 0 to array.size(hK) - 1
+                    array.push(gK, array.get(hK, i))
+                    array.push(gV, array.get(hG, i))
+        gTol = f_step(ks) / 2
+        for i = 0 to array.size(ks) - 1
+            k = array.get(ks, i)
+            if useGex
+                v = array.get(hG, i)
+                c = color.new(v >= 0 ? cHeatPos : cHeatNeg, f_alpha(v, mx))
+                array.push(hb, box.new(heatL, k + half, heatR, k - half, xloc = xloc.bar_time, border_color = color.new(color.black, 100), bgcolor = c, extend = bandX))
+                f_bandLbl(k, (v >= 0 ? "+" : "") + str.tostring(v, "#") + "M", f_alpha(v, mx), v >= 0)
+            else if heatMode == "Total OI"
+                t = array.get(oC, i) + array.get(oP, i)
+                array.push(hb, box.new(heatL, k + half, heatR, k - half, xloc = xloc.bar_time, border_color = color.new(color.black, 100), bgcolor = color.new(cHeatTot, f_alpha(t, mx)), extend = bandX))
+                f_bandLbl(k, str.tostring(t, "#,###") + f_gexTxt(k, gK, gV, gTol), f_alpha(t, mx), array.get(oC, i) >= array.get(oP, i))
+            else
+                // Call vs put OI: the band is split at the call share (calls on top, puts below), with a line at the split
+                cc = array.get(oC, i)
+                pp = array.get(oP, i)
+                tot = cc + pp
+                if tot > 0
+                    cShare = cc / tot
+                    top = k + half
+                    bot = k - half
+                    mid = top - (top - bot) * cShare
+                    a = f_alpha(tot, mx)
+                    array.push(hb, box.new(heatL, top, heatR, mid, xloc = xloc.bar_time, border_color = color.new(color.black, 100), bgcolor = color.new(cOiCall, a), extend = bandX))
+                    array.push(hb, box.new(heatL, mid, heatR, bot, xloc = xloc.bar_time, border_color = color.new(color.black, 100), bgcolor = color.new(cOiPut, a), extend = bandX))
+                    array.push(hl, line.new(heatL, mid, heatR, mid, xloc = xloc.bar_time, extend = bandX, color = cOiLine, width = 1))
+                    f_bandLbl((top + mid) / 2, "C " + str.tostring(cc, "#,###") + " - " + str.tostring(math.round(cShare * 100)) + "%" + f_gexTxt(k, gK, gV, gTol), a, cc >= pp)
+                    f_bandLbl((mid + bot) / 2, "P " + str.tostring(pp, "#,###") + " - " + str.tostring(100 - math.round(cShare * 100)) + "%", a, cc >= pp)
+
 // one column per lvColMin minutes since the data time (today only); values stored flat: column c, strike i -> c * n + i
 var array<int>   colT  = array.new_int()
 var array<float> colV  = array.new_float()
@@ -456,10 +503,7 @@ if barstate.islast
         // values of the live column next to price (fading like the bands)
         for i = 0 to n - 1
             v0 = array.get(colV, (nc - 1) * n + i)
-            tr = f_txtTr(f_alpha(v0, mx))
-            if heatLbl and tr < 90
-                array.push(lvLbls, label.new(bar_index + bandTxtOf, array.get(kn, i), (v0 >= 0 ? "+" : "") + str.tostring(v0, "#") + "M",
-                     style = label.style_label_left, color = color.new(color.black, 100), textcolor = color.new(chart.fg_color, tr), size = bandTxt))
+            f_bandLbl(array.get(kn, i), (v0 >= 0 ? "+" : "") + str.tostring(v0, "#") + "M", f_alpha(v0, mx), v0 >= 0)
         // live walls and flip (dotted)
         if lvShowLv and live
             cwI = array.indexof(cgs, array.max(cgs))
@@ -469,12 +513,14 @@ if barstate.islast
             lvPx = array.from(array.get(kn, cwI), na(fl) ? na : fl * lvR, array.get(kn, pwI))
             lvNm = array.from("Live call wall", "Live flip", "Live put wall")
             lvCl = array.from(cCall, cFlip, cPut)
+            lvTc = array.from(lvTxtCall, lvTxtFlip, lvTxtPut)
             for q = 0 to 2
                 y = array.get(lvPx, q)
                 if not na(y)
                     array.push(lvLines, line.new(bar_index - 1, y, bar_index, y, extend = extend.right, color = array.get(lvCl, q), width = 1, style = line.style_dotted))
                     array.push(lvLbls, label.new(bar_index + bandTxtOf + 14, y, array.get(lvNm, q) + " " + str.tostring(y, format.mintick),
-                         style = label.style_label_left, color = color.new(color.black, 100), textcolor = array.get(lvCl, q), size = size.small))
+                         style = label.style_label_lower_left, color = lvLblBg ? color.new(array.get(lvCl, q), 15) : color.new(color.black, 100),
+                         textcolor = lvLblBg ? color.white : array.get(lvTc, q), size = lvSz))
 plot(barstate.islast ? lvFlipNow : na, "Live flip", display = display.data_window)
 plot(barstate.islast ? lvTotNow : na, "Live total GEX ($M)", display = display.data_window)
 
