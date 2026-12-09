@@ -91,6 +91,8 @@ lvTxtCall = input.color(#4CAF50, "Live labels: call wall color", group = grpT)
 lvTxtFlip = input.color(#FFEB3B, "Live labels: flip color", group = grpT)
 lvTxtPut  = input.color(#FF8A80, "Live labels: put wall color", group = grpT, tooltip = "Lighter than the put shading so it stays readable on red bands.")
 lvLblBg   = input.bool(false, "Live labels: solid background", group = grpT, tooltip = "Puts the live labels on a box in the line's color (white text) instead of plain text.")
+lvColor   = input.string("Level", "Live colors", options = ["Level", "Change since 07:00"], group = grpL, tooltip = "Level: each strike's live net GEX (green positive, red negative). Change since 07:00: how much each strike's GEX has grown (green) or shrunk (red) since the first column, so shifts during the day stand out; the band values then show the change.")
+lvContr   = input.float(2.0, "Live contrast", minval = 1.0, maxval = 4.0, step = 0.5, group = grpL, tooltip = "Boosts the shading of smaller values so changes near price are visible next to big far-away strikes. 1 = linear (old look); 2-3 = more contrast.")
 f_sz(string z) =>
     z == "Tiny" ? size.tiny : z == "Normal" ? size.normal : z == "Large" ? size.large : size.small
 tagSz = f_sz(tagSzIn)
@@ -354,6 +356,8 @@ f_step(array<float> ks) =>
     nz(st, syminfo.mintick * 40)
 f_alpha(float v, float mx) =>
     mx > 0 ? math.round(100 - (100 - heatOpac) * math.min(math.abs(v) / mx, 1)) : 100
+f_alphaL(float v, float mx) =>                       // live heatmap: contrast curve
+    mx > 0 ? math.round(100 - (100 - heatOpac) * math.pow(math.min(math.abs(v) / mx, 1), 1 / lvContr)) : 100
 var array<box> hb = array.new<box>()
 var array<line> hl = array.new<line>()
 var array<label> hlb = array.new<label>()
@@ -480,8 +484,12 @@ if barstate.islast
         if live                                              // the last column follows the live price
             for i = 0 to n - 1
                 array.set(colV, (nc - 1) * n + i, array.get(nt, i))
+        chg = lvColor == "Change since 07:00"
+        dv = array.new_float(nc * n, 0.0)                   // what is colored: the value, or its change since the first column
         float mx = 0.0
-        for x in colV
+        for j = 0 to nc * n - 1
+            x = array.get(colV, j) - (chg ? array.get(colV, j % n) : 0.0)
+            array.set(dv, j, x)
             mx := math.max(mx, math.abs(x))
         kn = array.new_float(n, 0.0)                         // strikes in chart prices
         for i = 0 to n - 1
@@ -494,16 +502,16 @@ if barstate.islast
             last = c == nc - 1
             R = last ? math.max(math.min(time, heatEnd), L + 60000) : array.get(colT, c + 1)
             for i = 0 to n - 1
-                v0 = array.get(colV, c * n + i)
-                a = f_alpha(v0, mx)
+                v0 = array.get(dv, c * n + i)
+                a = f_alphaL(v0, mx)
                 if a < 95 and array.size(lvBoxes) < 490
                     k = array.get(kn, i)
                     array.push(lvBoxes, box.new(L, k + half, R, k - half, xloc = xloc.bar_time, border_color = color.new(color.black, 100),
                          bgcolor = color.new(v0 >= 0 ? cHeatPos : cHeatNeg, a), extend = last ? bandX : extend.none))
         // values of the live column next to price (fading like the bands)
         for i = 0 to n - 1
-            v0 = array.get(colV, (nc - 1) * n + i)
-            f_bandLbl(array.get(kn, i), (v0 >= 0 ? "+" : "") + str.tostring(v0, "#") + "M", f_alpha(v0, mx), v0 >= 0)
+            v0 = array.get(dv, (nc - 1) * n + i)
+            f_bandLbl(array.get(kn, i), (chg ? "chg " : "") + (v0 >= 0 ? "+" : "") + str.tostring(v0, "#") + "M", f_alphaL(v0, mx), v0 >= 0)
         // live walls and flip (dotted)
         if lvShowLv and live
             cwI = array.indexof(cgs, array.max(cgs))
