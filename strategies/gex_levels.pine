@@ -41,8 +41,8 @@ onlyDate  = input.bool(true, "Only show on the levels' date", group = grpD, tool
 tz        = input.string("America/Chicago", "Time zone for the date", group = grpD)
 extendR   = input.bool(true, "Extend lines to the right edge", group = grpD)
 showTags  = input.bool(true, "Price tags", group = grpD)
-showReg   = input.bool(true, "Show regime box (above/below the flip)", group = grpD, tooltip = "Top right: whether price is above the gamma flip (positive gamma: moves tend to be damped and revert) or below it (negative gamma: moves tend to extend), with what that usually means for trading.")
-showGuide = input.bool(true, "Show 'how to read' guide", group = grpD, tooltip = "A short guide in the bottom-right corner explaining each line. Turn off once you know it.")
+showReg   = input.bool(false, "Show regime box (above/below the flip)", group = grpD, tooltip = "Top right: whether price is above the gamma flip (positive gamma: moves tend to be damped and revert) or below it (negative gamma: moves tend to extend), with what that usually means for trading.")
+showGuide = input.bool(false, "Show 'how to read' guide", group = grpD, tooltip = "A short guide in the bottom-right corner explaining each line. Turn off once you know it.")
 lineW     = input.int(2, "Line width", minval = 1, maxval = 4, group = grpD)
 tblSizeIn = input.string("Normal", "Table text size", options = ["Small", "Normal", "Large"], group = grpD, tooltip = "Text size of the regime box and the 'how to read' guide.")
 tblSize   = tblSizeIn == "Small" ? size.small : tblSizeIn == "Large" ? size.large : size.normal
