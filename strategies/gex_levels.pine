@@ -92,17 +92,23 @@ lvTxtFlip = input.color(#FFEB3B, "Live labels: flip color", group = grpT)
 lvTxtPut  = input.color(#FF8A80, "Live labels: put wall color", group = grpT, tooltip = "Lighter than the put shading so it stays readable on red bands.")
 lvLblBg   = input.bool(false, "Live labels: solid background", group = grpT, tooltip = "Puts the live labels on a box in the line's color (white text) instead of plain text.")
 lvColor   = input.string("Level", "Live colors", options = ["Level", "Change since 07:00", "Change vs previous column"], group = grpL, tooltip = "Level: each strike's live net GEX (positive / negative colors). Change since 07:00: how much each strike's GEX has grown (positive color) or shrunk (negative color) since the first column. Change vs previous column: the change over the last column only, so each new column lights up where gamma just moved. In the change modes the band values show the change.")
-lvContr   = input.float(2.0, "Live contrast", minval = 1.0, maxval = 4.0, step = 0.5, group = grpL, tooltip = "Boosts the shading of smaller values so changes near price are visible next to big far-away strikes. 1 = linear (old look); 2-3 = more contrast.")
+lvContr   = input.float(1.0, "Live contrast", minval = 1.0, maxval = 4.0, step = 0.5, group = grpL, tooltip = "Pushes smaller values up the color scale (works with every palette and scale). 1 = even spread; higher = more strikes in the hot colors.")
 lvPal     = input.string("Bookmap", "Live palette", options = ["Bookmap", "Heat colors", "Transparency"], group = grpL, tooltip = "Bookmap: one scale by strength whatever the sign - dark blue (small) -> light blue -> yellow -> orange -> red (largest); the band values show + or -. Heat colors: positive and negative get their own colors, strength changes the color (dark -> mid -> bright). Transparency: one color per side, stronger = less transparent (the old look).")
-lvHeatTr  = input.int(45, "Heat colors: transparency %", minval = 0, maxval = 90, group = grpL, tooltip = "How see-through the heat colors are (higher = candles show through more).")
-hPosMid   = input.color(#26A69A, "Heat: positive mid", group = grpL)
-hPosHi    = input.color(#EEFF41, "Heat: positive strongest", group = grpL)
-hNegMid   = input.color(#E53935, "Heat: negative mid", group = grpL)
-hNegHi    = input.color(#FF40FF, "Heat: negative strongest", group = grpL)
-lvScale   = input.string("Rank near price", "Live color scale", options = ["Rank near price", "Max near price", "Max of all strikes"], group = grpL, tooltip = "Rank near price: strikes near price are ranked from smallest to largest and spread over the whole palette, so every color is used and small differences show. Max near price: scaled to the biggest strike near price. Max of all strikes: scaled to the biggest strike anywhere (old look; far-away walls wash out the strikes near price). Contrast applies to the two Max scales only.")
+lvHeatTr  = input.int(45, "Palette transparency %", minval = 0, maxval = 90, group = grpL, tooltip = "How see-through the Bookmap and Heat colors palettes are (higher = candles show through more).")
+hPosMid   = input.color(#26A69A, "Heat colors palette: positive mid", group = grpL)
+hPosHi    = input.color(#EEFF41, "Heat colors palette: positive strongest", group = grpL)
+hNegMid   = input.color(#E53935, "Heat colors palette: negative mid", group = grpL)
+hNegHi    = input.color(#FF40FF, "Heat colors palette: negative strongest", group = grpL)
+lvScale   = input.string("Rank near price", "Live color scale", options = ["Rank near price", "Max near price", "Max of all strikes"], group = grpL, tooltip = "Rank near price: strikes near price are ranked from smallest to largest and spread over the whole palette, so every color is used and small differences show. Max near price: scaled to the biggest strike near price. Max of all strikes: scaled to the biggest strike anywhere (old look; far-away walls wash out the strikes near price). Contrast works with all three.")
 lvNear    = input.float(2.0, "Near price: range %", minval = 0.5, maxval = 10.0, step = 0.5, group = grpL, tooltip = "Strikes within this % of the current price set the color scale (and are the only ones drawn when 'Draw only strikes near price' is on).")
 lvOnlyNr  = input.bool(true, "Draw only strikes near price", group = grpL, tooltip = "Saves boxes (TradingView limit 500) so the heatmap reaches further back. Off = every strike, shorter history.")
 lvSteps   = input.int(12, "Color steps", minval = 4, maxval = 40, group = grpL, tooltip = "The palette is split into this many steps; neighbouring columns in the same step merge into one box. Fewer steps = longer history, more steps = finer shading.")
+bm1       = input.color(#0A1A33, "Bookmap palette: 1 weakest", group = grpL, tooltip = "The Bookmap palette runs 1 (weakest) -> 6 (strongest). Change these to make your own scale.")
+bm2       = input.color(#1F5F99, "Bookmap palette: 2", group = grpL)
+bm3       = input.color(#6EC6E6, "Bookmap palette: 3", group = grpL)
+bm4       = input.color(#F2E55C, "Bookmap palette: 4", group = grpL)
+bm5       = input.color(#F29A2E, "Bookmap palette: 5", group = grpL)
+bm6       = input.color(#E8331C, "Bookmap palette: 6 strongest", group = grpL)
 f_sz(string z) =>
     z == "Tiny" ? size.tiny : z == "Normal" ? size.normal : z == "Large" ? size.large : size.small
 tagSz = f_sz(tagSzIn)
@@ -374,9 +380,9 @@ f_lvCol(float v, float r0) =>                       // r0 = strength 0..1 from t
     color c = na
     if lvPal == "Bookmap"
         if r >= 0.02
-            bm = r < 0.3 ? color.from_gradient(r, 0.0, 0.3, #0A1A33, #1F5F99) : r < 0.55 ? color.from_gradient(r, 0.3, 0.55, #1F5F99, #6EC6E6) :
-                 r < 0.75 ? color.from_gradient(r, 0.55, 0.75, #6EC6E6, #F2E55C) : r < 0.9 ? color.from_gradient(r, 0.75, 0.9, #F2E55C, #F29A2E) :
-                 color.from_gradient(r, 0.9, 1.0, #F29A2E, #E8331C)
+            bm = r < 0.3 ? color.from_gradient(r, 0.0, 0.3, bm1, bm2) : r < 0.55 ? color.from_gradient(r, 0.3, 0.55, bm2, bm3) :
+                 r < 0.75 ? color.from_gradient(r, 0.55, 0.75, bm3, bm4) : r < 0.9 ? color.from_gradient(r, 0.75, 0.9, bm4, bm5) :
+                 color.from_gradient(r, 0.9, 1.0, bm5, bm6)
             c := color.new(bm, lvHeatTr)
     else if lvPal == "Heat colors"
         md = v >= 0 ? hPosMid : hNegMid
@@ -552,7 +558,7 @@ if barstate.islast
                     v0 := array.get(dv, c * n + i)
                     float r0 = 0.0
                     if lvScale == "Rank near price"
-                        r0 := ns > 1 ? math.min(array.binary_search_leftmost(srt, math.abs(v0)), ns - 1) / (ns - 1.0) : 1.0
+                        r0 := ns > 1 ? math.pow(math.min(array.binary_search_leftmost(srt, math.abs(v0)), ns - 1) / (ns - 1.0), 1 / lvContr) : 1.0
                     else
                         r0 := mx > 0 ? math.pow(math.min(math.abs(v0) / mx, 1), 1 / lvContr) : 0.0
                     q = int(math.round(math.min(r0, 1.0) * lvSteps))
