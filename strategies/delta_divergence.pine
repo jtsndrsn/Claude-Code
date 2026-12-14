@@ -33,7 +33,7 @@ indicator("Volume Delta Divergence + Wick Reversal v2", "Delta Div v2", overlay 
 
 // Bumped whenever behaviour changes, and shown in the diagnostics table, so
 // which build is actually loaded on a chart is never in doubt.
-BUILD = "2026-09-28 · wick requires POC in wick"
+BUILD = "2026-12-14 · minimum delta volume"
 
 G_DATA = "1 · Data"
 G_DIV  = "2 · Signal · Delta Divergence"
@@ -64,6 +64,7 @@ showHiddenBuy  = input.bool(true, "Up candle + negative delta  (hidden buyers)",
 showHiddenSell = input.bool(true, "Down candle + positive delta  (hidden sellers)", group = G_DIV, tooltip = "Price closed lower even though buy volume dominated: sellers absorbed the buying.")
 dirBasis       = input.string("Close vs Open", "Candle direction", options = ["Close vs Open", "Close vs Previous Close"], group = G_DIV)
 minDeltaPct    = input.float(10.0, "Minimum |Delta %|", minval = 0.0, maxval = 100.0, step = 0.5, group = G_DIV, tooltip = "The signal fires only when the absolute delta percentage is at least this large. 0 disables the filter.")
+minDeltaVol    = input.float(2000, "Minimum |Delta| volume", minval = 0.0, step = 100, group = G_DIV, tooltip = "The signal fires only when the absolute delta - buy volume minus sell volume, ignoring sign - is at least this large. 0 disables the filter.\n\nThis and the percentage filter are independent and both must pass: the percentage says the imbalance was lopsided, this says it was big enough to matter. A thin candle can be 90% one-sided on a handful of contracts.\n\nThe unit is whatever the feed reports. On a real exchange feed that is contracts or shares; on a tick-count feed such as spot FX it is tick counts, which are a different order of magnitude - check the Delta row in the diagnostics table before setting it.")
 
 // -----------------------------------------------------------------------------
 // 3 · Wick reversal
@@ -113,8 +114,6 @@ pocVolOnly  = input.bool(false, "Only when the volume filter passes", group = G_
 // -----------------------------------------------------------------------------
 // 7 · Markers & labels
 // -----------------------------------------------------------------------------
-// Shape, colour, size, stacking tier and placement for every marker, in one
-// place, one row each.
 // Shape, colour, size and placement for every marker, one row each. Markers sit
 // directly on the candle; where several land on the same one they overlap, and
 // the draw order below decides which is visible.
@@ -353,7 +352,9 @@ bool barDown = dirBasis == "Close vs Open" ? close < open : close < close[1]
 float chartTop = ta.highest(high, 300)
 float chartBot = ta.lowest(low, 300)
 
-bool passFilter = math.abs(deltaPct) >= minDeltaPct
+// Two independent tests on the same imbalance: the percentage says it was
+// lopsided, the volume says it was large enough to be worth acting on.
+bool passFilter = math.abs(deltaPct) >= minDeltaPct and math.abs(delta) >= minDeltaVol
 
 // Volume average filter
 float barVol   = volSource == "Delta source volume" ? totVol : nz(volume)
