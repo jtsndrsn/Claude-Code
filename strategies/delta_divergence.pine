@@ -1,0 +1,836 @@
+//@version=6
+// =============================================================================
+// Volume Delta Divergence + Wick Reversal - VERSION 2 (in development)
+// -----------------------------------------------------------------------------
+// Started as an exact copy of v1. v1 stays frozen as a working fallback.
+//
+// -----------------------------------------------------------------------------
+// Marks candles where price direction disagrees with the buy/sell volume delta
+// (footprint style). A candle that closes UP while sell volume dominates means
+// buyers absorbed that selling = "hidden buyers". A candle that closes DOWN
+// while buy volume dominates = "hidden sellers". Optionally marks long-wick
+// reversal candles too.
+//
+// Delta %  =  (BuyVolume - SellVolume) / TotalVolume * 100
+//
+// DATA SOURCES, best first:
+//   1. Footprint - request.footprint() returns the exact buy (ask) and sell
+//      (bid) volume of the bar, the same data the Volume Footprint chart type
+//      draws. Needs a Premium or Ultimate plan plus real exchange data for the
+//      symbol (e.g. a CME subscription on CME:ES1!). This is true delta.
+//   2. Intrabar  - reconstructs the split from lower-timeframe bars. Used when
+//      footprint data is unavailable. An approximation.
+//   3. Bar range - estimates the split from where the close sits in the range.
+//      Last resort.
+// The diagnostics table reports which one actually produced the numbers.
+// =============================================================================
+// MEMORY: if a replay ever hits RE10139, add calc_bars_count to the line below
+// - e.g. calc_bars_count = 5000 - to cap how many historical bars this script
+// calculates. Check the symbol first: footprint data loads across a chart's
+// whole history and cannot be capped by bar count, so a 24/7 market carries far
+// more of it than a session-based one and can exceed the budget on its own.
+indicator("Volume Delta Divergence + Wick Reversal v2", "Delta Div v2", overlay = true, max_labels_count = 500, max_lines_count = 500, max_boxes_count = 500)
+
+// Bumped whenever behaviour changes, and shown in the diagnostics table, so
+// which build is actually loaded on a chart is never in doubt.
+BUILD = "2026-09-28 · wick requires POC in wick"
+
+G_DATA = "1 · Data"
+G_DIV  = "2 · Signal · Delta Divergence"
+G_WICK = "3 · Signal · Wick Reversal"
+G_REV  = "4 · Signal · POC Rejection"
+G_VOL  = "5 · Filter · Volume Average"
+G_POC  = "6 · POC Line"
+G_LOOK = "7 · Markers & Labels"
+G_ANA  = "8 · Trade Analytics"
+
+// -----------------------------------------------------------------------------
+// 1 · Data
+// -----------------------------------------------------------------------------
+calcMode  = input.string("Footprint (true buy/sell volume)", "Delta source", options = ["Footprint (true buy/sell volume)", "Intrabar (lower timeframe)", "Bar range approximation"], group = G_DATA, tooltip = "Footprint: the exact buy (ask) and sell (bid) volume of the bar, the same data the Volume Footprint chart draws. Needs a Premium or Ultimate plan and real exchange data for the symbol, and always comes from the chart symbol.\n\nIntrabar: reconstructs the split from lower-timeframe bars. An approximation.\n\nBar range: estimates the split from where the close sits inside the bar range.")
+autoFb    = input.bool(true, "Fall back when footprint is unavailable", group = G_DATA, tooltip = "Bars without footprint data fall back to the intrabar reconstruction, then to the bar range approximation. Turn it off to signal only on true footprint data - which also removes the lower-timeframe request entirely, the single biggest memory saving in the script.")
+fpTicks   = input.int(100, "Footprint rows: ticks", minval = 1, inline = "fp", group = G_DATA, tooltip = "Row height in ticks, and the value area percentage. The bar totals this script uses are the same at any row height; these affect row-level data such as the POC.")
+fpVaPct   = input.int(70, "VA %", minval = 1, maxval = 100, inline = "fp", group = G_DATA)
+ltfMode   = input.string("Auto - balanced", "Fallback intrabars", options = ["Auto - balanced", "Auto - max detail", "Manual"], inline = "ltf", group = G_DATA, tooltip = "Lower timeframe used by the intrabar reconstruction.\n\nBalanced: about 60 intrabars per chart bar.\nMax detail: 1-second intrabars intraday - more accurate, much shorter history.\nManual: the field beside it.")
+ltfManual = input.timeframe("1S", "", inline = "ltf", group = G_DATA)
+tickRule  = input.string("Hybrid", "Intrabar classification", options = ["Hybrid", "Tick rule (close vs previous close)", "Polarity (close vs open)"], group = G_DATA, tooltip = "How each intrabar's volume is assigned to buyers or sellers. Tick rule suits 1-second data, polarity suits coarser intrabars, hybrid uses polarity when the intrabar has a body and the tick rule when it is flat.")
+deltaSym  = input.symbol("", "Delta source symbol", group = G_DATA, tooltip = "Blank uses the chart symbol. Set it to source the delta from another feed - charting spot while taking delta from the futures contract, say. Applies to the intrabar source only; footprint always comes from the chart symbol.")
+showDiag  = input.bool(false, "Show data diagnostics", group = G_DATA, tooltip = "Reports which source actually produced the numbers, whether footprint data resolved, and the intrabar count. Use it to confirm your data entitlement is reaching this symbol.")
+
+// -----------------------------------------------------------------------------
+// 2 · Delta divergence
+// -----------------------------------------------------------------------------
+showHiddenBuy  = input.bool(true, "Up candle + negative delta  (hidden buyers)", group = G_DIV, tooltip = "Price closed higher even though sell volume dominated: buyers absorbed the selling.")
+showHiddenSell = input.bool(true, "Down candle + positive delta  (hidden sellers)", group = G_DIV, tooltip = "Price closed lower even though buy volume dominated: sellers absorbed the buying.")
+dirBasis       = input.string("Close vs Open", "Candle direction", options = ["Close vs Open", "Close vs Previous Close"], group = G_DIV)
+minDeltaPct    = input.float(10.0, "Minimum |Delta %|", minval = 0.0, maxval = 100.0, step = 0.5, group = G_DIV, tooltip = "The signal fires only when the absolute delta percentage is at least this large. 0 disables the filter.")
+
+// -----------------------------------------------------------------------------
+// 3 · Wick reversal
+// -----------------------------------------------------------------------------
+wickEnabled   = input.bool(true, "Enable wick reversal marks", group = G_WICK)
+showWickBull  = input.bool(true, "Lower wick  (bullish)", inline = "wen", group = G_WICK)
+showWickBear  = input.bool(true, "Upper wick  (bearish)", inline = "wen", group = G_WICK)
+wickNeedsDiv  = input.bool(true, "Only alongside a delta divergence", group = G_WICK, tooltip = "Checked: the wick mark prints only on bars that also produced a delta divergence. Unchecked: it works independently.")
+wickMatchDir  = input.bool(false, "     Require matching direction", group = G_WICK, tooltip = "Pairs a lower-wick reversal with hidden buyers and an upper-wick reversal with hidden sellers. Only used when the box above is checked.")
+wickPocIn     = input.bool(false, "Only when the POC sits inside the signal wick", group = G_WICK, tooltip = "The candle's POC must lie within the wick that produced the signal: the lower wick for a bullish mark, the upper wick for a bearish one.\n\nThat means the price rejected through the wick is also where most of the volume traded, so the rejection happened at the candle's own point of control rather than out at a thin extreme.\n\nNeeds footprint data: with no POC for a candle, nothing fires while this is checked.")
+minWickPct    = input.float(60.0, "Wick % of range  ≥", minval = 1.0, maxval = 100.0, step = 1.0, inline = "wg1", group = G_WICK, tooltip = "The classic pin bar test: the wick dominates the candle, the body is small, and the opposite wick is short.")
+minWickBody   = input.float(2.0, "× body ≥", minval = 0.0, step = 0.1, inline = "wg1", group = G_WICK)
+maxOppWickPct = input.float(25.0, "Opposite wick % of range  ≤", minval = 0.0, maxval = 100.0, step = 1.0, group = G_WICK)
+
+// -----------------------------------------------------------------------------
+// 4 · POC rejection
+// -----------------------------------------------------------------------------
+revOn        = input.bool(true, "Enable POC rejection marks", group = G_REV, tooltip = "Finds a candle whose POC the following candles never trade back through: the POC held and price rejected away from it.")
+revBullOn    = input.bool(true, "POC below  (bullish)", inline = "ren", group = G_REV)
+revBearOn    = input.bool(true, "POC above  (bearish)", inline = "ren", group = G_REV)
+revLook      = input.int(3, "Confirm over the next X candles", minval = 1, maxval = 50, group = G_REV, tooltip = "How many candles must stay clear of the POC. The mark is drawn back on the originating candle once the last of them closes, so it appears X candles later.")
+revBodyOnly  = input.bool(false, "Exclude wicks (bodies only)", group = G_REV, tooltip = "Unchecked, the following candles must clear the POC with their full range. Checked, only their bodies must, so a wick may pierce the POC without cancelling the signal.")
+revAlternate = input.bool(false, "Only if the last mark was the opposite side", group = G_REV, tooltip = "Suppresses a mark when the previous one that fired was on the same side, so marks alternate and read as trend flips rather than a run of confirmations. A suppressed mark does not count as the last one fired; the first mark on the chart always fires.")
+revExtend    = input.bool(true, "Extend a line across the X candles", inline = "rx", group = G_REV)
+revExtStyle  = input.string("Dashed", "", options = ["Solid", "Dashed", "Dotted"], inline = "rx", group = G_REV)
+
+// -----------------------------------------------------------------------------
+// 5 · Volume average filter
+// -----------------------------------------------------------------------------
+volFilterOn  = input.bool(true, "Require above-average volume", group = G_VOL, tooltip = "Signals fire only when the candle's volume clears a moving average of volume. EMA / 20 / 1.0 means: above the 20-period EMA of volume.")
+volMaType    = input.string("EMA", "Average", options = ["SMA", "EMA", "WMA", "RMA (SMMA)", "HMA"], inline = "vma", group = G_VOL)
+volMaLen     = input.int(20, "length", minval = 1, maxval = 5000, inline = "vma", group = G_VOL)
+volMult      = input.float(1.0, "× average  ≥", minval = 0.0, step = 0.1, group = G_VOL, tooltip = "1.0 means any volume above the average, 1.5 means 50% above it.")
+volSource    = input.string("Chart volume", "Measured on", options = ["Chart volume", "Delta source volume"], group = G_VOL, tooltip = "Chart volume matches a standard volume MA on the same chart. Delta source volume follows the feed the delta came from - use it when a delta source symbol is set.")
+volApplyWick = input.bool(true, "Apply to wick reversal marks too", group = G_VOL)
+
+// -----------------------------------------------------------------------------
+// 6 · POC line
+// -----------------------------------------------------------------------------
+showPoc     = input.bool(true, "Draw the candle's POC", group = G_POC, tooltip = "Marks the price row that traded the most volume inside the candle. Needs footprint data; a POC cannot be reconstructed from OHLCV.")
+pocStyle    = input.string("Line", "Draw as", options = ["Line", "Box", "Dash"], group = G_POC, tooltip = "Line spans the full candle width at the POC price. Box shades the whole height of the POC row, as a footprint chart does. Dash is a plotted character, narrower than the candle.\n\nAll three are plotted rather than drawn, so none is subject to the 500-object drawing limit and all cover the full chart history.")
+pocColor    = input.color(#ffb300, "Colour", inline = "pc", group = G_POC)
+pocLineW    = input.int(2, "Thickness", minval = 1, maxval = 5, inline = "pc", group = G_POC, tooltip = "Applies in every mode: it sets the stroke weight of a drawn line or box, and the weight of the plotted dash.")
+pocSigOnly  = input.bool(false, "Only on signal candles", group = G_POC, tooltip = "Shows the POC only on candles that produced a signal, for a cleaner chart. No longer needed to conserve drawings - every POC mode is plotted, so none is capped.")
+pocVolOnly  = input.bool(false, "Only when the volume filter passes", group = G_POC, tooltip = "Draws the POC only on candles clearing the moving average in group 5. Does nothing unless that filter is enabled.")
+
+// -----------------------------------------------------------------------------
+// 7 · Markers & labels
+// -----------------------------------------------------------------------------
+// Shape, colour, size, stacking tier and placement for every marker, in one
+// place, one row each.
+// Shape, colour, size and placement for every marker, one row each. Markers sit
+// directly on the candle; where several land on the same one they overlap, and
+// the draw order below decides which is visible.
+hbShape    = input.string("Triangle Up", "Hidden buyers", options = ["Triangle Up", "Triangle Down", "Arrow Up", "Arrow Down", "Circle", "Square", "Diamond", "Cross", "X-Cross", "Flag", "Label Up", "Label Down"], inline = "m1", group = G_LOOK)
+hbColor    = input.color(#26a69a, "", inline = "m1", group = G_LOOK)
+hbSize     = input.string("Small", "", options = ["Tiny", "Small", "Normal", "Large", "Huge"], inline = "m1", group = G_LOOK)
+hbPos      = input.string("Below bar", "", options = ["Above bar", "Below bar", "Top of chart", "Bottom of chart"], inline = "m1", group = G_LOOK)
+
+hsShape    = input.string("Triangle Down", "Hidden sellers", options = ["Triangle Up", "Triangle Down", "Arrow Up", "Arrow Down", "Circle", "Square", "Diamond", "Cross", "X-Cross", "Flag", "Label Up", "Label Down"], inline = "m2", group = G_LOOK)
+hsColor    = input.color(#ef5350, "", inline = "m2", group = G_LOOK)
+hsSize     = input.string("Small", "", options = ["Tiny", "Small", "Normal", "Large", "Huge"], inline = "m2", group = G_LOOK)
+hsPos      = input.string("Above bar", "", options = ["Above bar", "Below bar", "Top of chart", "Bottom of chart"], inline = "m2", group = G_LOOK)
+
+wbShape    = input.string("Arrow Up", "Wick bullish", options = ["Triangle Up", "Triangle Down", "Arrow Up", "Arrow Down", "Circle", "Square", "Diamond", "Cross", "X-Cross", "Flag", "Label Up", "Label Down"], inline = "m3", group = G_LOOK)
+wbColor    = input.color(#26a69a, "", inline = "m3", group = G_LOOK)
+wbSize     = input.string("Small", "", options = ["Tiny", "Small", "Normal", "Large", "Huge"], inline = "m3", group = G_LOOK)
+wbPos      = input.string("Below bar", "", options = ["Above bar", "Below bar", "Top of chart", "Bottom of chart"], inline = "m3", group = G_LOOK)
+
+wsShape    = input.string("Arrow Down", "Wick bearish", options = ["Triangle Up", "Triangle Down", "Arrow Up", "Arrow Down", "Circle", "Square", "Diamond", "Cross", "X-Cross", "Flag", "Label Up", "Label Down"], inline = "m4", group = G_LOOK)
+wsColor    = input.color(#ef5350, "", inline = "m4", group = G_LOOK)
+wsSize     = input.string("Small", "", options = ["Tiny", "Small", "Normal", "Large", "Huge"], inline = "m4", group = G_LOOK)
+wsPos      = input.string("Above bar", "", options = ["Above bar", "Below bar", "Top of chart", "Bottom of chart"], inline = "m4", group = G_LOOK)
+
+revBullShape = input.string("Diamond", "POC bullish", options = ["Triangle Up", "Triangle Down", "Arrow Up", "Arrow Down", "Circle", "Square", "Diamond", "Cross", "X-Cross", "Flag", "Label Up", "Label Down"], inline = "m5", group = G_LOOK)
+revBullCol   = input.color(#26a69a, "", inline = "m5", group = G_LOOK)
+revBullSize  = input.string("Small", "", options = ["Tiny", "Small", "Normal", "Large", "Huge"], inline = "m5", group = G_LOOK)
+revBullPos   = input.string("Below bar", "", options = ["Above bar", "Below bar", "Top of chart", "Bottom of chart"], inline = "m5", group = G_LOOK)
+
+revBearShape = input.string("Diamond", "POC bearish", options = ["Triangle Up", "Triangle Down", "Arrow Up", "Arrow Down", "Circle", "Square", "Diamond", "Cross", "X-Cross", "Flag", "Label Up", "Label Down"], inline = "m6", group = G_LOOK)
+revBearCol   = input.color(#ef5350, "", inline = "m6", group = G_LOOK)
+revBearSize  = input.string("Small", "", options = ["Tiny", "Small", "Normal", "Large", "Huge"], inline = "m6", group = G_LOOK)
+revBearPos   = input.string("Above bar", "", options = ["Above bar", "Below bar", "Top of chart", "Bottom of chart"], inline = "m6", group = G_LOOK)
+
+showPct     = input.bool(true, "Delta % on divergence marks", inline = "tx1", group = G_LOOK)
+showWickPct = input.bool(false, "on wick marks", inline = "tx1", group = G_LOOK)
+textSize    = input.string("Normal", "Label size", options = ["Tiny", "Small", "Normal", "Large", "Huge"], inline = "tx2", group = G_LOOK, tooltip = "Size of a marker's text, independent of its icon, so the numbers stay readable while the icons stay small.")
+pctDecimals = input.int(1, "Decimals", minval = 0, maxval = 4, inline = "tx2", group = G_LOOK)
+lblTextCol  = input.color(color.white, "", inline = "tx2", group = G_LOOK)
+
+// -----------------------------------------------------------------------------
+// 8 · Trade analytics
+// -----------------------------------------------------------------------------
+anOn         = input.bool(true, "Measure each POC rejection mark", group = G_ANA, tooltip = "Treats every POC rejection mark as a trade and reports how far price ran in your favour, in ticks, before the stop was hit.")
+anEntry      = input.string("Trigger Candle Close", "Entry at", options = ["Trigger Candle Close", "Trigger Candle POC", "Trigger Candle Low / High", "Originating Candle Close", "Originating Candle POC", "Originating Candle Low / High"], group = G_ANA, tooltip = "Trigger candle = the one that confirmed the mark. Originating candle = the one carrying the icon.\n\nOnly Close fills immediately. Every other choice rests an order at that level and fills only if price returns to touch it, so some marks never fill - the table reports how often.\n\nLow / High is direction aware: the low for a bullish mark, the high for a bearish one.")
+anFillBars   = input.int(20, "Cancel an unfilled entry after", minval = 1, group = G_ANA, tooltip = "How long a resting order waits to be touched, in candles. Ignored for a close entry.")
+anStopTicks  = input.int(50, "Stop loss (ticks)", group = G_ANA, minval = 1, tooltip = "Distance from entry to the stop. A bullish mark stops this far below, a bearish mark this far above.")
+anTP1        = input.int(25,  "TP ticks", minval = 1, inline = "tp", group = G_ANA, tooltip = "Four take-profit distances from entry. A TP counts as hit when the excursion reached it before the stop, so the table shows how often each would have filled. They are cumulative - a trade reaching TP4 also reached TP1.")
+anTP2        = input.int(50,  "", minval = 1, inline = "tp", group = G_ANA)
+anTP3        = input.int(100, "", minval = 1, inline = "tp", group = G_ANA)
+anTP4        = input.int(200, "", minval = 1, inline = "tp", group = G_ANA)
+anEod        = input.bool(true, "Close every trade at the session close", inline = "eod", group = G_ANA, tooltip = "Open trades close at the session end and resting orders are cancelled, so nothing carries overnight. The excursion up to that close is the trade's result.")
+anSess       = input.session("0930-1600", "", inline = "eod", group = G_ANA)
+anTz         = input.string("America/New_York", "Session timezone", group = G_ANA)
+anSessLimit  = input.int(0, "Limit data to the last X sessions", minval = 0, group = G_ANA, tooltip = "0 uses the whole chart. Any other number keeps only results from the last X trading sessions, which also keeps memory flat. Marks already drawn on older candles stay on the chart; only the statistics are limited.")
+anMaxBars    = input.int(500, "Give up tracking after X candles", minval = 10, group = G_ANA, tooltip = "A trade whose stop never arrives would otherwise be tracked to the end of the chart and stay in memory. This abandons it and marks the number with a trailing asterisk as unfinished.")
+anCountStop  = input.bool(false, "Count the stop-out candle's extreme", group = G_ANA, tooltip = "On the candle that hits the stop, OHLC cannot say whether the favourable extreme or the stop came first. Unchecked gives the conservative reading, checked the optimistic one. Run both to bracket the true value.")
+anShowNum    = input.bool(true, "Show tick results on marks", inline = "ao", group = G_ANA)
+anShowTable  = input.bool(true, "summary table", inline = "ao", group = G_ANA)
+
+// =============================================================================
+// Helpers
+// =============================================================================
+f_style(string s) =>
+    switch s
+        "Triangle Up"   => label.style_triangleup
+        "Triangle Down" => label.style_triangledown
+        "Arrow Up"      => label.style_arrowup
+        "Arrow Down"    => label.style_arrowdown
+        "Circle"        => label.style_circle
+        "Square"        => label.style_square
+        "Diamond"       => label.style_diamond
+        "Cross"         => label.style_cross
+        "X-Cross"       => label.style_xcross
+        "Flag"          => label.style_flag
+        "Label Up"      => label.style_label_up
+        "Label Down"    => label.style_label_down
+        => label.style_triangleup
+
+f_size(string s) =>
+    switch s
+        "Tiny"   => size.tiny
+        "Small"  => size.small
+        "Normal" => size.normal
+        "Large"  => size.large
+        "Huge"   => size.huge
+        => size.normal
+
+// All averages are computed on every bar so none of them are calculated
+// conditionally, then the selected one is returned.
+f_ma(float src, simple int len, string t) =>
+    float vSma = ta.sma(src, len)
+    float vEma = ta.ema(src, len)
+    float vWma = ta.wma(src, len)
+    float vRma = ta.rma(src, len)
+    float vHma = ta.hma(src, len)
+    switch t
+        "SMA"        => vSma
+        "EMA"        => vEma
+        "WMA"        => vWma
+        "RMA (SMMA)" => vRma
+        "HMA"        => vHma
+        => vEma
+
+f_lineStyle(string s) =>
+    switch s
+        "Dashed" => line.style_dashed
+        "Dotted" => line.style_dotted
+        => line.style_solid
+
+// Placement. Above and Below sit on the candle itself, using the bar anchors
+// TradingView positions for free. The chart-edge options need an explicit
+// price, so they take one from the rolling extremes.
+f_yloc(string pos) =>
+    pos == "Above bar" ? yloc.abovebar : pos == "Below bar" ? yloc.belowbar : yloc.price
+
+f_y(string pos, float top, float bot) =>
+    pos == "Top of chart" ? top : pos == "Bottom of chart" ? bot : na
+
+// A marker's text rides on its own label so it can carry its own size. The
+// callout styles offset their box from the anchor by a fixed pointer length -
+// a pixel gap, needing no price unit and no tuning per instrument - and the
+// box is made fully transparent, leaving the text floating clear of the icon.
+// It points away from price: above an icon placed above the candle, below one
+// placed below.
+f_textLabel(int x, string pos, float top, float bot, string txt, color col, string sz) =>
+    bool up = pos == "Above bar" or pos == "Top of chart"
+    label.new(x, f_y(pos, top, bot), txt, yloc = f_yloc(pos), style = up ? label.style_label_down : label.style_label_up, color = color.new(color.black, 100), textcolor = col, size = f_size(sz))
+
+f_pctText(float p) =>
+    string fmt = pctDecimals == 0 ? "#" : "#." + str.repeat("0", pctDecimals)
+    str.tostring(p, fmt) + "%"
+
+// =============================================================================
+// Volume delta
+// =============================================================================
+string deltaTkr = deltaSym == "" ? syminfo.tickerid : deltaSym
+bool   wantFp   = calcMode == "Footprint (true buy/sell volume)"
+bool   wantLtf  = calcMode == "Intrabar (lower timeframe)"
+bool   useLtf   = wantLtf or (wantFp and autoFb)
+
+// --- Source 1: true footprint buy/sell volume -------------------------------
+// The footprint object is read inside this function and only plain numbers come
+// back out. Assigning it to a global would make it a series, and Pine keeps a
+// history buffer for every series - one entire footprint, every price row of
+// it, retained per bar. Holding objects and collections from request.*() calls
+// is the documented main cause of the RE10139 memory error, so nothing here
+// outlives the call.
+f_footprint() =>
+    fpo = request.footprint(fpTicks, fpVaPct)
+    float b  = na(fpo) ? na : footprint.buy_volume(fpo)
+    float sv = na(fpo) ? na : footprint.sell_volume(fpo)
+    float pu = na
+    float pd = na
+    if not na(fpo)
+        r = footprint.poc(fpo)
+        if not na(r)
+            pu := volume_row.up_price(r)
+            pd := volume_row.down_price(r)
+    [b, sv, pu, pd]
+
+[fpBuy, fpSell, pocUp, pocDn] = f_footprint()
+
+// Midpoint of the POC row. Computed here rather than with the POC drawing, so
+// the signals further down can test against it.
+float pocMid = (pocUp + pocDn) / 2.0
+bool fpOk = not na(fpBuy) and not na(fpSell) and fpBuy + fpSell > 0
+
+// --- Source 2: lower-timeframe intrabars ------------------------------------
+// Auto lower timeframe ladders. Balanced aims for roughly 60 intrabars per
+// chart bar; max detail goes to 1-second intrabars on intraday charts.
+int    tfSec   = timeframe.in_seconds(timeframe.period)
+string tfBal   = tfSec <= 60 ? "1S" : tfSec <= 300 ? "5S" : tfSec <= 1800 ? "15S" : tfSec <= 3600 ? "1" : tfSec <= 14400 ? "5" : tfSec <= 86400 ? "15" : tfSec <= 604800 ? "60" : "1D"
+string tfMax   = tfSec <= 14400 ? "1S" : tfSec <= 86400 ? "1" : tfSec <= 604800 ? "5" : "60"
+string ltf     = not useLtf ? timeframe.period : ltfMode == "Auto - balanced" ? tfBal : ltfMode == "Auto - max detail" ? tfMax : ltfManual
+
+// Classify each intrabar inside the requested context and return one signed
+// number per intrabar, so a single collection crosses back instead of three.
+// Collections returned from request.*() are the main driver of RE10139.
+f_signedVol() =>
+    float pol = close > open ? volume : close < open ? -volume : 0.0
+    float tik = close > close[1] ? volume : close < close[1] ? -volume : 0.0
+    float r = tickRule == "Polarity (close vs open)" ? pol : tickRule == "Tick rule (close vs previous close)" ? tik : pol != 0.0 ? pol : tik
+    r
+
+// Same reasoning: the array is summed inside the call and only two numbers
+// come back, so no collection is retained per bar.
+f_ltfDelta() =>
+    array<float> a = request.security_lower_tf(deltaTkr, ltf, f_signedVol())
+    int n = array.size(a)
+    [n > 0 ? array.sum(a) : 0.0, n]
+
+[ltfDelta, nSub] = f_ltfDelta()
+
+float  upVol     = 0.0
+float  dnVol     = 0.0
+bool   ltfOk     = useLtf and nSub > 0
+string activeSrc = "Bar range approximation"
+
+if wantFp and fpOk
+    // True buy/sell volume. No reconstruction, no assumptions.
+    upVol     := fpBuy
+    dnVol     := fpSell
+    activeSrc := "Footprint (true)"
+else if ltfOk and (wantLtf or (wantFp and autoFb))
+    activeSrc := "Intrabar " + ltf
+    // Signed intrabars sum to the delta; the bar's own volume gives the total.
+    // Intrabars that closed flat contribute zero, which splits them evenly.
+    float dTot = nz(volume)
+    float dDel = math.max(-dTot, math.min(dTot, ltfDelta))
+    upVol := (dTot + dDel) / 2.0
+    dnVol := (dTot - dDel) / 2.0
+else if wantFp and not autoFb
+    // Footprint was required but is unavailable: produce nothing rather than
+    // signalling on reconstructed numbers.
+    activeSrc := "None - footprint unavailable"
+else
+    // The higher the close sits inside the bar range, the more of the bar
+    // volume is counted as buying.
+    float rngA = high - low
+    upVol := rngA > 0 ? nz(volume) * (close - low) / rngA : nz(volume) / 2.0
+    dnVol := nz(volume) - upVol
+
+bool srcOk = activeSrc != "None - footprint unavailable"
+
+float totVol   = upVol + dnVol
+float delta    = upVol - dnVol
+float deltaPct = totVol > 0 ? delta / totVol * 100.0 : 0.0
+
+// =============================================================================
+// Divergence logic
+// =============================================================================
+bool barUp   = dirBasis == "Close vs Open" ? close > open : close > close[1]
+bool barDown = dirBasis == "Close vs Open" ? close < open : close < close[1]
+
+// Anchors for the chart-edge placements only.
+float chartTop = ta.highest(high, 300)
+float chartBot = ta.lowest(low, 300)
+
+bool passFilter = math.abs(deltaPct) >= minDeltaPct
+
+// Volume average filter
+float barVol   = volSource == "Delta source volume" ? totVol : nz(volume)
+float volMa    = f_ma(barVol, volMaLen, volMaType)
+float volThr   = volMa * volMult
+float volRatio = volMa > 0 ? barVol / volMa : na
+bool  volPass  = not volFilterOn ? true : not na(volMa) and volMa > 0 and barVol >= volThr
+
+// Up candle on net selling -> buyers absorbed the sell volume (hidden buyers).
+// Down candle on net buying -> sellers absorbed the buy volume (hidden sellers).
+bool hiddenBuyers  = srcOk and showHiddenBuy  and barUp   and delta < 0 and passFilter and volPass
+bool hiddenSellers = srcOk and showHiddenSell and barDown and delta > 0 and passFilter and volPass
+bool anyDivergence = hiddenSellers or hiddenBuyers
+
+// =============================================================================
+// Wick reversal logic
+// =============================================================================
+float rng     = high - low
+float body    = math.abs(close - open)
+float bodyTop = math.max(close, open)
+float bodyBot = math.min(close, open)
+float upWick  = high - bodyTop
+float dnWick  = bodyBot - low
+
+bool bullWick = rng > 0 and dnWick >= rng * minWickPct / 100.0 and dnWick >= body * minWickBody and upWick <= rng * maxOppWickPct / 100.0
+bool bearWick = rng > 0 and upWick >= rng * minWickPct / 100.0 and upWick >= body * minWickBody and dnWick <= rng * maxOppWickPct / 100.0
+
+bool bullGate = not wickNeedsDiv ? true : wickMatchDir ? hiddenBuyers  : anyDivergence
+bool bearGate = not wickNeedsDiv ? true : wickMatchDir ? hiddenSellers : anyDivergence
+
+bool wickVolPass = volApplyWick ? volPass : true
+
+// The POC has to sit inside the wick that produced the signal - the lower wick
+// for a bullish mark, the upper wick for a bearish one - so the rejection
+// happened where the volume actually traded rather than at a thin extreme.
+bool pocInLowWick = not na(pocMid) and pocMid >= low     and pocMid <= bodyBot
+bool pocInUpWick  = not na(pocMid) and pocMid >= bodyTop and pocMid <= high
+bool bullPocPass  = not wickPocIn or pocInLowWick
+bool bearPocPass  = not wickPocIn or pocInUpWick
+
+bool bullWickOk = wickEnabled and showWickBull and bullWick and bullGate and wickVolPass and bullPocPass
+bool bearWickOk = wickEnabled and showWickBear and bearWick and bearGate and wickVolPass and bearPocPass
+
+// =============================================================================
+// Drawing
+// =============================================================================
+string txt     = showPct ? f_pctText(deltaPct) : ""
+string wickTxt = showWickPct ? f_pctText(deltaPct) : ""
+string volTip  = na(volRatio) ? "" : "\nVolume " + str.tostring(volRatio, "#.00") + "x the " + str.tostring(volMaLen) + " " + volMaType
+
+// Draw order sets the layering: whatever is created later sits on top. Delta
+// divergence first, then the wick marks over it, and the POC rejection marks
+// last of all, further down the script.
+if hiddenBuyers
+    label.new(bar_index, f_y(hbPos, chartTop, chartBot), "", yloc = f_yloc(hbPos), style = f_style(hbShape), color = hbColor, size = f_size(hbSize), tooltip = "Hidden buyers: up candle on delta " + str.tostring(math.round(delta)) + " (" + f_pctText(deltaPct) + ")" + volTip)
+    if txt != ""
+        f_textLabel(bar_index, hbPos, chartTop, chartBot, txt, lblTextCol, textSize)
+
+if hiddenSellers
+    label.new(bar_index, f_y(hsPos, chartTop, chartBot), "", yloc = f_yloc(hsPos), style = f_style(hsShape), color = hsColor, size = f_size(hsSize), tooltip = "Hidden sellers: down candle on delta " + str.tostring(math.round(delta)) + " (" + f_pctText(deltaPct) + ")" + volTip)
+    if txt != ""
+        f_textLabel(bar_index, hsPos, chartTop, chartBot, txt, lblTextCol, textSize)
+
+if bullWickOk
+    label.new(bar_index, f_y(wbPos, chartTop, chartBot), "", yloc = f_yloc(wbPos), style = f_style(wbShape), color = wbColor, size = f_size(wbSize), tooltip = "Bullish long-wick reversal: lower wick " + str.tostring(rng > 0 ? dnWick / rng * 100.0 : 0.0, "#.0") + "% of range" + volTip)
+    if wickTxt != ""
+        f_textLabel(bar_index, wbPos, chartTop, chartBot, wickTxt, lblTextCol, textSize)
+
+if bearWickOk
+    label.new(bar_index, f_y(wsPos, chartTop, chartBot), "", yloc = f_yloc(wsPos), style = f_style(wsShape), color = wsColor, size = f_size(wsSize), tooltip = "Bearish long-wick reversal: upper wick " + str.tostring(rng > 0 ? upWick / rng * 100.0 : 0.0, "#.0") + "% of range" + volTip)
+    if wickTxt != ""
+        f_textLabel(bar_index, wsPos, chartTop, chartBot, wickTxt, lblTextCol, textSize)
+
+// -----------------------------------------------------------------------------
+// POC of the candle, taken from the footprint's Point of Control row. The row
+// spans down_price to up_price; the line style marks its midpoint, the box
+// style shades the whole row. Drawn in bar time so the mark sits centred on the
+// candle at exactly the requested fraction of its width.
+// -----------------------------------------------------------------------------
+
+bool pocSigPass = not pocSigOnly or hiddenBuyers or hiddenSellers or bullWickOk or bearWickOk
+bool pocVolPass = not pocVolOnly or volPass
+
+// Drawings positioned with xloc.bar_time snap to whole bars, so a drawn line
+// can only ever run from one bar's anchor to another's - permanently half a
+// candle off centre, and unfixable by arithmetic. plotcandle instead inherits
+// the chart's own candle geometry, so a flat candle at the POC price is
+// centred and candle-wide by construction, at any zoom, with no object cap.
+bool pocOn = showPoc and not na(pocMid) and pocSigPass and pocVolPass
+
+// Line: a band centred on the POC, its height set by the thickness control.
+float pocHalf = pocLineW * syminfo.mintick / 2.0
+float lnTop   = pocOn and pocStyle == "Line" ? pocMid + pocHalf : na
+float lnBot   = pocOn and pocStyle == "Line" ? pocMid - pocHalf : na
+plotcandle(lnBot, lnTop, lnBot, lnTop, "POC line", color = pocColor, bordercolor = pocColor, wickcolor = pocColor)
+
+// Box: the full height of the POC row, as a footprint chart shades it.
+float bxTop = pocOn and pocStyle == "Box" ? pocUp : na
+float bxBot = pocOn and pocStyle == "Box" ? pocDn : na
+plotcandle(bxBot, bxTop, bxBot, bxTop, "POC box", color = color.new(pocColor, 70), bordercolor = pocColor, wickcolor = pocColor)
+
+// Dash: a plotted character, narrower than the candle. Both the glyph and the
+// size have to be compile-time constants, hence one call per thickness step.
+float pocPlot = pocOn and pocStyle == "Dash" ? pocMid : na
+plotchar(pocLineW == 1 ? pocPlot : na, "POC dash 1", "─", location.absolute, pocColor, size = size.tiny)
+plotchar(pocLineW == 2 ? pocPlot : na, "POC dash 2", "▬", location.absolute, pocColor, size = size.tiny)
+plotchar(pocLineW == 3 ? pocPlot : na, "POC dash 3", "▬", location.absolute, pocColor, size = size.small)
+plotchar(pocLineW == 4 ? pocPlot : na, "POC dash 4", "▬", location.absolute, pocColor, size = size.normal)
+plotchar(pocLineW == 5 ? pocPlot : na, "POC dash 5", "▬", location.absolute, pocColor, size = size.large)
+
+// -----------------------------------------------------------------------------
+// POC rejection: the POC of the candle X bars back was never traded back through
+// by any of the X candles that followed it. Evaluated on the bar that closes the
+// window, then drawn back on the initiating candle.
+// -----------------------------------------------------------------------------
+// Forward tracking. Each candle with a POC opens a pending test that counts
+// down over the following candles; the test is settled the moment its window
+// closes. Nothing is read from historical offsets, so the script needs no
+// enlarged history buffer, and at most revLook tests are ever alive at once.
+var array<float> pendPoc  = array.new_float()
+var array<int>   pendLeft = array.new_int()
+var array<bool>  pendBull = array.new_bool()
+var array<bool>  pendBear = array.new_bool()
+var array<int>   pendBar  = array.new_int()
+var array<float> pendLow  = array.new_float()
+var array<float> pendHigh = array.new_float()
+var array<float> pendCls  = array.new_float()
+
+bool  revBull   = false
+bool  revBear   = false
+int   revBarIdx = na
+float revPoc    = na
+float revLow    = na
+float revHigh   = na
+float revCls    = na
+
+if revOn and array.size(pendLeft) > 0
+    float testLo = revBodyOnly ? math.min(open, close) : low
+    float testHi = revBodyOnly ? math.max(open, close) : high
+    for i = array.size(pendLeft) - 1 to 0
+        float pc = array.get(pendPoc, i)
+        bool  bl = array.get(pendBull, i) and pc < testLo
+        bool  br = array.get(pendBear, i) and pc > testHi
+        array.set(pendBull, i, bl)
+        array.set(pendBear, i, br)
+        int left = array.get(pendLeft, i) - 1
+        array.set(pendLeft, i, left)
+        // A window that can no longer succeed is dropped early rather than
+        // counted down to zero, which keeps the pending set small.
+        if left <= 0 or not (bl or br)
+            if left <= 0 and (bl or br)
+                revBull   := bl
+                revBear   := br
+                revBarIdx := array.get(pendBar, i)
+                revPoc    := pc
+                revLow    := array.get(pendLow,  i)
+                revHigh   := array.get(pendHigh, i)
+                revCls    := array.get(pendCls,  i)
+            array.remove(pendPoc,  i)
+            array.remove(pendLeft, i)
+            array.remove(pendBull, i)
+            array.remove(pendBear, i)
+            array.remove(pendBar,  i)
+            array.remove(pendLow,  i)
+            array.remove(pendHigh, i)
+            array.remove(pendCls,  i)
+
+// Opened after the tests above, so a candle is never tested against its own POC.
+if revOn and not na(pocMid)
+    array.push(pendPoc,  pocMid)
+    array.push(pendLeft, revLook)
+    array.push(pendBull, true)
+    array.push(pendBear, true)
+    array.push(pendBar,  bar_index)
+    array.push(pendLow,  low)
+    array.push(pendHigh, high)
+    array.push(pendCls,  close)
+
+bool revBullOk = revBull and revBullOn
+bool revBearOk = revBear and revBearOn
+
+// Alternation filter: a mark is suppressed when the last one that actually
+// fired was on the same side. Suppressed marks do not update the side, so the
+// next opposite mark still alternates correctly.
+var int lastRevSide = 0
+
+if revAlternate
+    if revBullOk and lastRevSide == 1
+        revBullOk := false
+    if revBearOk and lastRevSide == -1
+        revBearOk := false
+
+if revBullOk
+    lastRevSide := 1
+else if revBearOk
+    lastRevSide := -1
+
+// -----------------------------------------------------------------------------
+// Trade analytics. Each mark opens a tracked trade: entry at the close of the
+// candle that confirmed it, stop anStopTicks away. While it is open the
+// favourable extreme is tracked, and when the stop is hit that excursion is
+// written onto the marker in ticks.
+// -----------------------------------------------------------------------------
+// U.S. session boundaries. A 24h contract leaves the session, so inSess flips;
+// a regular-hours chart never does, hence the day-change fallback.
+int  sessTime = time(timeframe.period, anSess, anTz)
+bool inSess   = not na(sessTime)
+bool dayChg   = dayofweek != dayofweek[1]
+bool sessOpen = (inSess and not inSess[1]) or (inSess and dayChg)
+bool sessShut = (inSess[1] and not inSess) or (inSess and dayChg and inSess[1])
+
+var int sessIdx = 0
+
+var array<int>   trDir  = array.new_int()
+var array<bool>  trFill = array.new_bool()
+var array<float> trLvl  = array.new_float()
+var array<float> trEnt  = array.new_float()
+var array<float> trStop = array.new_float()
+var array<float> trExt  = array.new_float()
+var array<label> trLbl  = array.new<label>()
+var array<int>   trBar  = array.new_int()
+
+// One combined result set: excursion in ticks for every trade that ended,
+// regardless of direction. Each entry records the session it belongs to, so
+// the window can be trimmed from the front as sessions pass - which both
+// filters the statistics exactly and keeps these arrays bounded.
+var array<float> resTicks = array.new_float()
+var array<int>   resSess  = array.new_int()
+var array<int>   sigSess  = array.new_int()
+var array<int>   filSess  = array.new_int()
+var array<int>   unfSess  = array.new_int()
+
+f_trim(array<int> a, int cut) =>
+    while array.size(a) > 0 and array.get(a, 0) < cut
+        array.shift(a)
+
+if sessOpen
+    sessIdx := sessIdx + 1
+    if anSessLimit > 0
+        int cut = sessIdx - anSessLimit
+        while array.size(resSess) > 0 and array.get(resSess, 0) < cut
+            array.shift(resSess)
+            array.shift(resTicks)
+        f_trim(sigSess, cut)
+        f_trim(filSess, cut)
+        f_trim(unfSess, cut)
+
+// Runs before any new trade is opened, so a trade never sees the range of its
+// own entry candle - the candle whose price filled it has already printed.
+if anOn and array.size(trDir) > 0
+    for i = array.size(trDir) - 1 to 0
+        int  d     = array.get(trDir, i)
+        int  since = bar_index - array.get(trBar, i)
+        if not array.get(trFill, i)
+            // Resting order: it opens only if price comes back and touches the
+            // level. Some never do, which is the cost of a pullback entry.
+            float lvl = array.get(trLvl, i)
+            if low <= lvl and lvl <= high
+                array.set(trFill, i, true)
+                array.set(trEnt,  i, lvl)
+                array.set(trExt,  i, lvl)
+                array.set(trStop, i, d == 1 ? lvl - anStopTicks * syminfo.mintick : lvl + anStopTicks * syminfo.mintick)
+                array.set(trBar,  i, bar_index)
+            else if since >= anFillBars or (anEod and sessShut)
+                // Nothing rests overnight: an untouched order dies with the
+                // session, the same as one that simply timed out.
+                array.push(filSess, sessIdx)
+                label lbx = array.get(trLbl, i)
+                if anShowNum and not na(lbx)
+                    label.set_text(lbx, "x")
+                    label.set_tooltip(lbx, (d == 1 ? "Bullish" : "Bearish") + " POC rejection - never filled\nEntry order rested at " + str.tostring(lvl, format.mintick) + " and was " + (anEod and sessShut ? "cancelled at the session close" : "abandoned after " + str.tostring(anFillBars) + " candles"))
+                array.remove(trDir,  i)
+                array.remove(trFill, i)
+                array.remove(trLvl,  i)
+                array.remove(trEnt,  i)
+                array.remove(trStop, i)
+                array.remove(trExt,  i)
+                array.remove(trLbl,  i)
+                array.remove(trBar,  i)
+        else
+            float en = array.get(trEnt, i)
+            float st = array.get(trStop, i)
+            float ex = array.get(trExt, i)
+            bool  hitStop = d == 1 ? low <= st : high >= st
+            // A trade whose stop never comes is abandoned rather than tracked
+            // for the rest of the chart, which is what bounds this collection.
+            bool  expired = since >= anMaxBars
+            bool  eodExit = anEod and sessShut
+            if not hitStop or anCountStop
+                ex := d == 1 ? math.max(ex, high) : math.min(ex, low)
+                array.set(trExt, i, ex)
+            if hitStop or expired or eodExit
+                float rTicks = math.round((d == 1 ? ex - en : en - ex) / syminfo.mintick)
+                label lb = array.get(trLbl, i)
+                if anShowNum and not na(lb)
+                    label.set_text(lb, str.tostring(rTicks) + (hitStop ? "" : eodExit ? "e" : "*"))
+                    label.set_tooltip(lb, (d == 1 ? "Bullish" : "Bearish") + " POC rejection\nEntry " + str.tostring(en, format.mintick) + "  stop " + str.tostring(st, format.mintick) + "\n" + (hitStop ? "Ran " + str.tostring(rTicks) + " ticks in favour before stopping out" : eodExit ? "Closed at the session close having run " + str.tostring(rTicks) + " ticks in favour" : "Stop never hit within " + str.tostring(anMaxBars) + " candles - " + str.tostring(rTicks) + " ticks at its best, unfinished"))
+                // A stop-out and a session close are both real exits, so both
+                // count. Only the give-up horizon leaves an unknown outcome.
+                if hitStop or eodExit
+                    array.push(resTicks, rTicks)
+                    array.push(resSess,  sessIdx)
+                else
+                    array.push(unfSess, sessIdx)
+                array.remove(trDir,  i)
+                array.remove(trFill, i)
+                array.remove(trLvl,  i)
+                array.remove(trEnt,  i)
+                array.remove(trStop, i)
+                array.remove(trExt,  i)
+                array.remove(trLbl,  i)
+                array.remove(trBar,  i)
+
+if revBullOk or revBearOk
+    bool   isBull = revBullOk
+    string shp    = isBull ? revBullShape : revBearShape
+    color  col    = isBull ? revBullCol : revBearCol
+    string pos    = isBull ? revBullPos : revBearPos
+    string szn  = isBull ? revBullSize : revBearSize
+    // Created last, so POC rejection marks layer over the wick and divergence
+    // marks wherever they land on the same candle.
+    label.new(revBarIdx, f_y(pos, chartTop, chartBot), "", yloc = f_yloc(pos), style = f_style(shp), color = col, size = f_size(szn), tooltip = (isBull ? "POC held as support: " : "POC held as resistance: ") + "the next " + str.tostring(revLook) + " candles never traded through " + str.tostring(revPoc, format.mintick) + (revBodyOnly ? " (bodies only)" : ""))
+    // The tick result is written into this callout later, at its own size.
+    label revLbl = na
+    if anOn and anShowNum
+        revLbl := f_textLabel(revBarIdx, pos, chartTop, chartBot, "", lblTextCol, textSize)
+    if anOn
+        // The trigger candle is this one, the originating candle is the one
+        // carrying the diamond; its prices travelled here inside the pending
+        // window rather than being read back through a historical offset.
+        float trigPoc = na(pocMid) ? close : pocMid
+        float lvl = anEntry == "Trigger Candle Close" ? close : anEntry == "Trigger Candle POC" ? trigPoc : anEntry == "Trigger Candle Low / High" ? (isBull ? low : high) : anEntry == "Originating Candle Close" ? revCls : anEntry == "Originating Candle POC" ? revPoc : (isBull ? revLow : revHigh)
+        bool  immediate = anEntry == "Trigger Candle Close"
+        float stp = isBull ? lvl - anStopTicks * syminfo.mintick : lvl + anStopTicks * syminfo.mintick
+        array.push(sigSess, sessIdx)
+        array.push(trDir,  isBull ? 1 : -1)
+        array.push(trFill, immediate)
+        array.push(trLvl,  lvl)
+        array.push(trEnt,  immediate ? lvl : na)
+        array.push(trStop, immediate ? stp : na)
+        array.push(trExt,  immediate ? lvl : na)
+        array.push(trLbl,  revLbl)
+        array.push(trBar,  bar_index)
+    if revExtend
+        // Indexed by bar, not time, so session gaps cannot skew the span.
+        line.new(revBarIdx, revPoc, bar_index, revPoc, color = col, width = 1, style = f_lineStyle(revExtStyle))
+
+// -----------------------------------------------------------------------------
+// Trades still open when history runs out: report the excursion so far, marked
+// with a trailing * so it is not mistaken for a finished result. These are not
+// counted in the summary, since their outcome is unknown.
+// -----------------------------------------------------------------------------
+if anOn and barstate.islast and array.size(trDir) > 0
+    for i = 0 to array.size(trDir) - 1
+        int   d  = array.get(trDir, i)
+        label lb = array.get(trLbl, i)
+        if anShowNum and not na(lb)
+            if array.get(trFill, i)
+                float en = array.get(trEnt, i)
+                float ex = array.get(trExt, i)
+                float rTicks = math.round((d == 1 ? ex - en : en - ex) / syminfo.mintick)
+                label.set_text(lb, str.tostring(rTicks) + "*")
+                label.set_tooltip(lb, (d == 1 ? "Bullish" : "Bearish") + " POC rejection - still open, stop not hit\n" + str.tostring(rTicks) + " ticks in favour so far")
+            else
+                label.set_text(lb, "?")
+                label.set_tooltip(lb, (d == 1 ? "Bullish" : "Bearish") + " POC rejection - entry order still resting at " + str.tostring(array.get(trLvl, i), format.mintick) + ", not yet touched")
+
+// -----------------------------------------------------------------------------
+// Summary of every resolved trade on the chart. Each cell carries a tooltip
+// explaining what it measures - hover to read it.
+// -----------------------------------------------------------------------------
+f_hitCount(array<float> a, float thr) =>
+    int c = 0
+    if array.size(a) > 0
+        for i = 0 to array.size(a) - 1
+            if array.get(a, i) >= thr
+                c := c + 1
+    c
+
+f_row(table t, int r, string k, string v, string d, string tip, color bg) =>
+    table.cell(t, 0, r, k, text_color = chart.fg_color, text_size = size.small, text_halign = text.align_left,  bgcolor = bg, tooltip = tip)
+    table.cell(t, 1, r, v, text_color = chart.fg_color, text_size = size.small, text_halign = text.align_right, bgcolor = bg, tooltip = tip)
+    table.cell(t, 2, r, d, text_color = chart.fg_color, text_size = size.small, text_halign = text.align_right, bgcolor = bg, tooltip = tip)
+
+f_tpRow(table t, int r, string name, int tp, array<float> a, color bg) =>
+    int n   = array.size(a)
+    int hit = f_hitCount(a, tp)
+    string pct = n > 0 ? str.tostring(hit * 100.0 / n, "#.#") + "%" : "-"
+    string det = n > 0 ? str.tostring(hit) + " / " + str.tostring(n) : "-"
+    f_row(t, r, name, str.tostring(tp) + "t   " + pct, det, name + " at " + str.tostring(tp) + " ticks from entry.\n\nHit on " + str.tostring(hit) + " of " + str.tostring(n) + " resolved trades: the excursion reached this distance before the stop was hit. Trades are counted once each, so the TP rows are cumulative - every trade that reached TP4 also reached TP1.", bg)
+
+var table stats = table.new(position.top_right, 3, 16, border_width = 1)
+
+if anOn and anShowTable and barstate.islast
+    int    n     = array.size(resTicks)
+    int    nOpen = 0
+    int    nRest = 0
+    if array.size(trDir) > 0
+        for i = 0 to array.size(trDir) - 1
+            if array.get(trFill, i)
+                nOpen := nOpen + 1
+            else
+                nRest := nRest + 1
+    int    sig   = array.size(sigSess)
+    int    unf   = array.size(unfSess) + nOpen
+    int    noFil = array.size(filSess) + nRest
+    float  fillP = sig > 0 ? (sig - noFil) * 100.0 / sig : na
+    string window = anSessLimit > 0 ? "last " + str.tostring(anSessLimit) + " sessions" : "whole chart"
+    float  avg  = n > 0 ? array.avg(resTicks)    : na
+    float  med  = n > 0 ? array.median(resTicks) : na
+    color  hdr  = color.new(color.gray, 50)
+    color  tpBg = color.new(color.blue, 85)
+    string rTip = "Measured in R, where 1R is the stop distance of " + str.tostring(anStopTicks) + " ticks."
+
+    f_row(stats, 0, "POC rejection", "value", "detail", "Every POC rejection mark is measured as a trade: entry at the close of the candle that confirmed it, stop " + str.tostring(anStopTicks) + " ticks the other way. Bullish and bearish marks are pooled together.\n\nHover any row for what it means.", hdr)
+
+    f_row(stats, 1, "Window", window, anEod ? "EOD exit" : "no EOD exit", "The span these figures cover, and whether trades are closed at the U.S. session close (" + anSess + " " + anTz + ").\n\nMarks drawn on candles older than the window stay on the chart; only the statistics are limited.", na)
+    f_row(stats, 2, "Signals", str.tostring(sig), anEntry == "Trigger Candle Close" ? "all filled" : "entry orders", "Every POC rejection mark in the window that placed an entry. Entry is set to: " + anEntry + ".", na)
+    f_row(stats, 3, "Never filled", str.tostring(noFil), na(fillP) ? "-" : str.tostring(fillP, "#.#") + "% filled", "Entry orders price never came back to touch within the cancel window, plus any still resting. A pullback entry gets a better price on the trades it does take, and takes fewer of them - this row is that trade-off. It is zero by definition when entry is a candle close.", na)
+    f_row(stats, 4, "Trades", str.tostring(n), "resolved", "Filled trades that ended - stopped out, or closed at the session close. Both are real exits, so both count. These are the only trades the statistics below are based on.", na)
+    f_row(stats, 5, "Unfinished", str.tostring(unf), "excluded", "Filled trades whose stop never came within the give-up horizon, plus any still open at the right edge. Their outcome is unknown, so they are left out of every figure below rather than counted as wins.", na)
+    f_row(stats, 6, "Stop", str.tostring(anStopTicks) + "t", "1R", "The risk per trade, in ticks, measured from wherever the trade actually filled. Everything expressed in R uses this as the unit.", na)
+
+    f_row(stats, 7, "Avg excursion",    n > 0 ? str.tostring(math.round(avg)) + "t" : "-", n > 0 ? str.tostring(avg / anStopTicks, "#.##") + "R" : "-", "Mean of how far price ran in favour before stopping out. Skewed upward by rare large runs - compare it with the median.\n\n" + rTip, na)
+    f_row(stats, 8, "Median excursion", n > 0 ? str.tostring(math.round(med)) + "t" : "-", n > 0 ? str.tostring(med / anStopTicks, "#.##") + "R" : "-", "The middle result: half of all trades ran further than this, half less. The more honest figure for a typical trade.\n\n" + rTip, na)
+    f_row(stats, 9, "Best",  n > 0 ? str.tostring(math.round(array.max(resTicks))) + "t" : "-", "", "Largest excursion of any single trade.", na)
+    f_row(stats, 10, "Worst", n > 0 ? str.tostring(math.round(array.min(resTicks))) + "t" : "-", "", "Smallest excursion of any single trade. Zero means price never moved in favour at all before stopping out.", na)
+
+    f_tpRow(stats, 11, "TP1", anTP1, resTicks, tpBg)
+    f_tpRow(stats, 12, "TP2", anTP2, resTicks, tpBg)
+    f_tpRow(stats, 13, "TP3", anTP3, resTicks, tpBg)
+    f_tpRow(stats, 14, "TP4", anTP4, resTicks, tpBg)
+
+// =============================================================================
+// Data window values + alerts
+// =============================================================================
+plot(upVol,    "Buy volume",  display = display.data_window)
+plot(dnVol,    "Sell volume", display = display.data_window)
+plot(totVol,   "Total volume", display = display.data_window)
+plot(delta,    "Delta",       display = display.data_window)
+plot(deltaPct, "Delta %",     display = display.data_window)
+plot(pocMid,   "POC price",   display = display.data_window)
+plot(volMa,    "Volume average",   display = display.data_window)
+plot(volRatio, "Volume / average", display = display.data_window)
+
+// -----------------------------------------------------------------------------
+// Diagnostics: confirms which feed and lower timeframe are actually resolving.
+// -----------------------------------------------------------------------------
+var table diag = table.new(position.bottom_right, 2, 8, border_width = 1)
+
+f_diagRow(int r, string k, string v, color bg) =>
+    table.cell(diag, 0, r, k, text_color = chart.fg_color, text_size = size.small, text_halign = text.align_left)
+    table.cell(diag, 1, r, v, bgcolor = bg, text_color = chart.fg_color, text_size = size.small, text_halign = text.align_right)
+
+if showDiag and barstate.islast
+    color trueCol = color.new(color.green, 20)
+    color approxC = color.new(color.orange, 30)
+    color badCol  = color.new(color.red, 20)
+    color srcCol  = activeSrc == "Footprint (true)" ? trueCol : srcOk ? approxC : badCol
+    f_diagRow(0, "Build", BUILD, na)
+    f_diagRow(1, "Active delta source", activeSrc, srcCol)
+    f_diagRow(2, "Footprint available", fpOk ? "yes" : "no", fpOk ? trueCol : approxC)
+    f_diagRow(3, "Delta symbol", wantFp and fpOk ? syminfo.tickerid : deltaTkr, na)
+    f_diagRow(4, "Lower timeframe", useLtf ? ltf : "n/a", na)
+    f_diagRow(5, "Intrabars / bar", useLtf ? str.tostring(nSub) : "n/a", na)
+    f_diagRow(6, "Classification", activeSrc == "Footprint (true)" ? "exact buy/sell" : useLtf ? tickRule : "range weighted", na)
+    f_diagRow(7, "Delta / total", str.tostring(math.round(delta)) + " / " + str.tostring(math.round(totVol)) + "  (" + f_pctText(deltaPct) + ")", na)
+
+alertcondition(hiddenBuyers,  "Hidden buyers (up candle, negative delta)", "Hidden buyers: up candle closed on negative volume delta")
+alertcondition(hiddenSellers, "Hidden sellers (down candle, positive delta)", "Hidden sellers: down candle closed on positive volume delta")
+alertcondition(anyDivergence, "Any delta divergence", "Volume delta divergence")
+alertcondition(bullWickOk,    "Bullish long-wick reversal", "Bullish long-wick reversal candle")
+alertcondition(revBullOk,     "POC rejection - bullish", "POC held as support: the following candles never traded back through it")
+alertcondition(revBearOk,     "POC rejection - bearish", "POC held as resistance: the following candles never traded back through it")
+alertcondition(bearWickOk,    "Bearish long-wick reversal", "Bearish long-wick reversal candle")
+
+if anyDivergence or bullWickOk or bearWickOk
+    string what = hiddenBuyers ? "Hidden buyers" : hiddenSellers ? "Hidden sellers" : "Wick reversal"
+    string wick = bullWickOk ? " + bullish wick reversal" : bearWickOk ? " + bearish wick reversal" : ""
+    alert(what + wick + " | " + syminfo.ticker + " " + timeframe.period + " | Delta " + f_pctText(deltaPct), alert.freq_once_per_bar_close)
