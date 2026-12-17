@@ -237,3 +237,6 @@ is unchanged. Rationale: negative gamma (below the flip) is when dealer hedging 
 historical GEX yet (Webull history is being collected daily from 2026-12-01; ThetaData/Databento OPRA would allow a
 backtest). Re-check once enough VIX-drop days with GEX levels have accumulated.
 v3.8 (same day): the decision moved to the bridge (uses its own 07:00 flip; no daily alert re-creation).
+2026-12-17: switched OFF by the owner (script input "Gamma-flip rule for breakout days" = Off). It was untested,
+the chart/Strategy Tester could not show the bridge's fade swaps, and 2026-12-17 lost ~$91 on a fade where the
+script's BO Long won. Keep scoring VIX-drop days both ways against the saved flips; revisit with real data.
