@@ -1,5 +1,8 @@
 //@version=6
 // Pre-Open Range Reversal  -  Version 3.8
+// v3.8 (roll reminder): dashed "CONTRACT CHANGE" line the day before each quarterly CME roll date
+//       (Thursday 8 days before the 3rd-Friday expiry) and a box with the Render/TradingView steps
+//       from that day until expiry. Visual only.
 // v3.8 (box borders): trade box border transparency/width inputs (Colors group).
 // v3.8: the gamma-flip rule for VIX-drop days can be decided by the bridge (default): the script sends its
 //       breakout orders with the matching fade order and the 08:30 price attached; the bridge compares
@@ -167,6 +170,8 @@ showPnlMark = input.bool(true, "Show P&L on exit marks", group = grpV, tooltip =
 statsPosStr = input.string("Top right", "Stats table position", options = ["Top right", "Top left", "Bottom right", "Bottom left"], group = grpV)
 boxBdrTr   = input.int(60, "Trade box border transparency (%)", minval = 0, maxval = 100, group = grpC, tooltip = "Border lines of the planned-trade and position boxes, in the box's own color. 0 = solid, 100 = no border.")
 boxBdrW    = input.int(1, "Trade box border width", minval = 1, maxval = 4, group = grpC)
+showRoll   = input.bool(true, "Show contract change reminder", group = grpV, tooltip = "Dashed vertical CONTRACT CHANGE line the day before each quarterly roll date (CME roll = the Thursday 8 days before the 3rd-Friday expiry of Mar/Jun/Sep/Dec), also drawn ahead of time for the next one. From that day until expiry a box lists the steps to switch the Webull bridge and TradingView to the next contract.")
+colRoll    = input.color(color.new(color.orange, 0), "Contract change line", group = grpC)
 
 // ---------- Session state ----------
 tick    = syminfo.mintick
@@ -686,6 +691,61 @@ var label lbGexP = na
 lbGexC := f_tag(lbGexC, gexToday and gexCall > 0 ? gexCall : na, "Call wall", color.new(colGexCall, 0))
 lbGexF := f_tag(lbGexF, gexToday and gexFlip > 0 ? gexFlip : na, "Gamma flip", color.new(colGexFlip, 0))
 lbGexP := f_tag(lbGexP, gexToday and gexPut > 0 ? gexPut : na, "Put wall", color.new(colGexPut, 0))
+
+// ---------- Contract change reminder ----------
+// Equity-index futures expire on the 3rd Friday of Mar/Jun/Sep/Dec; CME's roll date is the Thursday
+// 8 days earlier. Reminder day = the day before the roll date (a Wednesday).
+f_expiry(int y, int m) =>
+    dow1 = dayofweek(timestamp(tz, y, m, 1, 12, 0), tz)
+    timestamp(tz, y, m, 1 + (6 - dow1 + 7) % 7 + 14, 12, 0)
+f_code(int m) =>
+    m == 3 ? "H" : m == 6 ? "M" : m == 9 ? "U" : "Z"
+// The quarterly expiry at or after this bar's date (same month if it has not passed yet).
+f_nextQ(int t) =>
+    int y = year(t, tz)
+    int m = month(t, tz)
+    int qm = (int(math.floor((m - 1) / 3)) + 1) * 3
+    int ex = f_expiry(y, qm)
+    if t > ex + 86400000
+        qm += 3
+        if qm > 12
+            qm := 3
+            y += 1
+        ex := f_expiry(y, qm)
+    [y, qm, ex]
+[rY, rM, rEx] = f_nextQ(time)
+rRemind  = rEx - 9 * 86400000
+rDayKey  = year(rRemind, tz) * 10000 + month(rRemind, tz) * 100 + dayofmonth(rRemind, tz)
+rNewM    = rM == 12 ? 3 : rM + 3
+rNewY    = rM == 12 ? rY + 1 : rY
+rNewSym  = "MNQ" + f_code(rNewM) + str.tostring(rNewY % 10)
+rNewTv   = "MNQ" + f_code(rNewM) + str.tostring(rNewY)
+rOldSym  = "MNQ" + f_code(rM) + str.tostring(rY % 10)
+f_rollLine(int t) =>
+    line.new(t, close, t, close + tick, xloc = xloc.bar_time, extend = extend.both, color = colRoll, style = line.style_dashed, width = 2)
+    label.new(t, high, "CONTRACT CHANGE\n" + rOldSym + " -> " + rNewSym, xloc = xloc.bar_time, style = label.style_label_down, color = colRoll, textcolor = color.black, size = size.small)
+if showRoll and todayKey == rDayKey and todayKey != nz(todayKey[1])
+    f_rollLine(time)
+var line  rFutLine = na
+var label rFutLbl  = na
+if showRoll and barstate.islast and rRemind > time and (na(rFutLine) or line.get_x1(rFutLine) != rRemind)
+    line.delete(rFutLine)
+    label.delete(rFutLbl)
+    rFutLine := line.new(rRemind, close, rRemind, close + tick, xloc = xloc.bar_time, extend = extend.both, color = colRoll, style = line.style_dashed, width = 2)
+    rFutLbl  := label.new(rRemind, high, "CONTRACT CHANGE\n" + rOldSym + " -> " + rNewSym, xloc = xloc.bar_time, style = label.style_label_down, color = colRoll, textcolor = color.black, size = size.small)
+var table rollTbl = table.new(position.bottom_right, 1, 7, bgcolor = color.new(color.black, 15), border_color = colRoll, border_width = 1, frame_color = colRoll, frame_width = 2)
+if showRoll and barstate.islast
+    inWindow = todayKey >= rDayKey and time <= rEx + 86400000
+    table.clear(rollTbl, 0, 0, 0, 6)
+    if inWindow
+        txt = color.white
+        table.cell(rollTbl, 0, 0, "CONTRACT CHANGE: " + rOldSym + " -> " + rNewSym + "  (" + rOldSym + " expires " + str.format_time(rEx, "MMM d", tz) + ")", text_color = colRoll, text_size = size.small, text_halign = text.align_left)
+        table.cell(rollTbl, 0, 1, "1. Render: open the Claude-Code service -> Environment -> Edit", text_color = txt, text_size = size.small, text_halign = text.align_left)
+        table.cell(rollTbl, 0, 2, "2. Set PORR_SYMBOL = " + rNewSym + "  (do it outside 08:30-11:00 CT)", text_color = txt, text_size = size.small, text_halign = text.align_left)
+        table.cell(rollTbl, 0, 3, "3. Save, rebuild, and deploy; wait for Live under Events (1-2 min)", text_color = txt, text_size = size.small, text_halign = text.align_left)
+        table.cell(rollTbl, 0, 4, "4. TradingView: switch this chart to CME_MINI:" + rNewTv, text_color = txt, text_size = size.small, text_halign = text.align_left)
+        table.cell(rollTbl, 0, 5, "5. Delete the PORR alert and re-create it on " + rNewTv + " (alert() calls only, same webhook)", text_color = txt, text_size = size.small, text_halign = text.align_left)
+        table.cell(rollTbl, 0, 6, "Hide: Settings -> Visuals -> Show contract change reminder", text_color = color.gray, text_size = size.tiny, text_halign = text.align_left)
 
 // ---------- End of day ----------
 // Retire the day's levels when the trade window closes, so a day with no range bars
