@@ -253,3 +253,18 @@ Script `mom_by_trend.py`. Net (trades, avg per trade):
 - The filter only acts in uptrends. There, longs after the daily trend is already stretched up lost money;
   longs on cooled-off pullbacks inside an uptrend were the best long trades.
 - By year the skipped trades lost in 2025 (A -$7.9k, B -$14.0k) but made money in 2026 (A +$1.0k, B +$4.8k).
+
+## Fades by price vs session VWAP at entry (Dec 2026)
+VWAP from 1-minute bars 08:30 CT to entry (`vwap_dist_t` in the A/B trade files; none for 08:30 fills).
+Script `vwap_split.py`. Net (trades, avg, win %):
+| | Setup A | Setup B |
+|---|---|---|
+| Long, price BELOW VWAP | +$35,228 (248, +$142, 56%) | +$52,416 (236, +$222, 58%) |
+| Long, price ABOVE VWAP | -$5,415 (30, -$180, 27%) | -$9,186 (34, -$270, 41%) |
+| Short, price ABOVE VWAP | +$37,766 (246, +$154, 56%) | +$35,203 (238, +$148, 59%) |
+| Short, price BELOW VWAP | -$9,462 (33, -$287, 21%) | -$174 (36, -$5, 44%) |
+| 08:30 fills (no VWAP yet) | Long +$2,758 / Short +$11,592 | Long +$383 / Short +$9,092 |
+- Fades on the wrong side of VWAP lost in both years (except B shorts, 2026 +$4.6k). Samples are small (30-36).
+- Only 9-11 of the losing longs were already skipped by the momentum filter; the rest still lost $1.5k / $4.2k.
+- Candidate rule (untested on v3.8): skip a long fade if price is above VWAP, a short fade if below.
+- "Opens above/below VWAP" at 08:30 needs an overnight (Globex) VWAP, not in this data.
