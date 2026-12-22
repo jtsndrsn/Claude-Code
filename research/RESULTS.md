@@ -240,3 +240,16 @@ v3.8 (same day): the decision moved to the bridge (uses its own 07:00 flip; no d
 2026-12-17: switched OFF by the owner (script input "Gamma-flip rule for breakout days" = Off). It was untested,
 the chart/Strategy Tester could not show the bridge's fade swaps, and 2026-12-17 lost ~$91 on a fade where the
 script's BO Long won. Keep scoring VIX-drop days both ways against the saved flips; revisit with real data.
+
+## Momentum filter by market trend (Dec 2026)
+Long fades from `trades_setupA/B_with_context.csv` (Feb 2025 - Nov 6 2026, older A/B engines, not v3.8), split by
+trend from the prior NDX daily close (Uptrend: close > EMA50 and EMA50 rising over 5 days; Downtrend: the reverse).
+Script `mom_by_trend.py`. Net (trades, avg per trade):
+| Trend | Momentum up (skipped by filter) A / B | Momentum not up (kept) A / B |
+|---|---|---|
+| Uptrend | -$6,845 (80, -$86) / -$9,152 (78, -$117) | +$28,941 (141, +$205) / +$44,836 (136, +$330) |
+| Downtrend | never fires | +$10,509 (84, +$125) / +$8,963 (83, +$108) |
+| Mixed | 1 trade | +$480 / -$270 |
+- The filter only acts in uptrends. There, longs after the daily trend is already stretched up lost money;
+  longs on cooled-off pullbacks inside an uptrend were the best long trades.
+- By year the skipped trades lost in 2025 (A -$7.9k, B -$14.0k) but made money in 2026 (A +$1.0k, B +$4.8k).
