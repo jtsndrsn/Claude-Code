@@ -41,7 +41,7 @@ No PC or Claude session needs to be running.
     connector. Nothing to paste; refresh the chart once. If it fails the chart shows "GEX levels are STALE".
     `/levels` also carries a `hist=` line (each past day's pre-open call wall / flip / put wall in NQ prices,
     from gex_log.csv), drawn faintly on past days by GEX Levels ("Past days" settings).
-  - PORR_SYMBOL=MNQZ6 (roll each quarter: H/M/U/Z), PORR_MAX_CONTRACTS=1
+  - PORR_SYMBOL=MNQH7 (roll each quarter: H/M/U/Z; MNQZ6 expired 2026-12-18 and every place alert then failed with 400 until it was changed), PORR_MAX_CONTRACTS=1
   - secrets: WEBULL_PAPER_APP_KEY, WEBULL_PAPER_APP_SECRET, BRIDGE_PASSPHRASE
   - email: EMAIL_TO, EMAIL_FROM (the user's Gmail), SMTP_PASSWORD (Gmail App Password, 16 letters, no spaces)
     created at https://myaccount.google.com/apppasswords
