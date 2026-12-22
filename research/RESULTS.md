@@ -268,3 +268,14 @@ Script `vwap_split.py`. Net (trades, avg, win %):
 - Only 9-11 of the losing longs were already skipped by the momentum filter; the rest still lost $1.5k / $4.2k.
 - Candidate rule (untested on v3.8): skip a long fade if price is above VWAP, a short fade if below.
 - "Opens above/below VWAP" at 08:30 needs an overnight (Globex) VWAP, not in this data.
+
+### VWAP rule on v3.8 (TradingView Deep Backtesting, MNQ1! 1m, 2025-01-01 to 2026-12-18)
+Backtest-only copy of v3.8 (visuals/alerts removed, VIX from TVC:VIX) saved in TradingView as
+"PORR v3.8 VWAP test (backtest only)"; with the filter off it matches the live script exactly. The rule skips
+(cancels) a long fade while the bar closes above VWAP and a short fade while it closes below.
+| VWAP rule | Net | Max DD | Trades | Win % | PF |
+|---|---|---|---|---|---|
+| Off (v3.8) | +$183,092 | $9,713 | 635 | 67.7 | 1.95 |
+| Session VWAP from 08:30 CT | +$167,334 | $9,713 | 620 | 65.5 | 1.84 |
+| Globex VWAP from 17:00 CT | +$142,168 | $11,434 | 542 | 65.5 | 1.79 |
+Both lose money vs v3.8: the older-engine VWAP split did not carry over. Not adopted.
